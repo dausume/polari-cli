@@ -51,13 +51,15 @@ ${BOLD}COMMANDS${NC}
               [--repo url] [--desc text]${NC}
               upsert a register entry. --vendor = third-party module
               (kind vendor, downloaded after 'pol modules get')
-  ${CYAN}submersion list | check | mark submersible|constant|none <module>... | sets [<json>] | selftest${NC}
+  ${CYAN}submersion list | check | constant <module>... | submersible <module>... | unmark <module>...
+              | sets [<json>] | selftest${NC}
               submersible isles (sub-3): every module is marked
               submersible (it may move into a submersed isle) or
               constant (the same on every isle). list = who is
               marked what; check = what still blocks turning
-              submersible isles on; mark = write the mark into the
-              module's polari-app.json (none takes it off); sets =
+              submersible isles on; constant / submersible = write
+              that mark into each listed module's polari-app.json;
+              unmark = take it off; sets =
               what each isle would hold and share, given
               {\"main\": [], \"<isle>\": [\"<module>\"]}. Host-side,
               nothing boots.
@@ -382,9 +384,9 @@ PYEOF
         # Host-side + static: reads and writes polari-app.json only.
         SUB="${1:-list}"; shift || true
         case "$SUB" in
-            list|check|mark|sets) (cd "$FW" && PYTHONPATH=.:modules python3 -m polariSubmersion.marks "$SUB" "$@") ;;
+            list|check|constant|submersible|unmark|sets) (cd "$FW" && PYTHONPATH=.:modules python3 -m polariSubmersion.marks "$SUB" "$@") ;;
             selftest) (cd "$FW" && PYTHONPATH=.:modules python3 polariSubmersion/selftest_marks.py) ;;
-            *) die "pol modules submersion list|check|mark submersible|constant|none <module>...|sets [<json>]|selftest" ;;
+            *) die "pol modules submersion list|check|constant <module>...|submersible <module>...|unmark <module>...|sets [<json>]|selftest" ;;
         esac ;;
     testplan)
         # tcov-1/2: test coverage by app — the module→app hierarchy, the
