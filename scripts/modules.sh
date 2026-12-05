@@ -51,6 +51,18 @@ ${BOLD}COMMANDS${NC}
               [--repo url] [--desc text]${NC}
               upsert a register entry. --vendor = third-party module
               (kind vendor, downloaded after 'pol modules get')
+  ${CYAN}submersion list | check | constant <module>... | submersible <module>... | unmark <module>...
+              | sets [<json>] | selftest${NC}
+              submersible isles (sub-3): every module is marked
+              submersible (it may move into a submersed isle) or
+              constant (the same on every isle). list = who is
+              marked what; check = what still blocks turning
+              submersible isles on; constant / submersible = write
+              that mark into each listed module's polari-app.json;
+              unmark = take it off; sets =
+              what each isle would hold and share, given
+              {\"main\": [], \"<isle>\": [\"<module>\"]}. Host-side,
+              nothing boots.
 
 ${BOLD}NOT BUILT YET${NC} (honest refusal): enable/disable per deployment —
 module activation is registration-in-code today (polariServer). A
@@ -367,6 +379,15 @@ PYEOF
         fi
         if [ "$SUB" = selftest ]; then (cd "$FW" && PYTHONPATH=.:modules python3 -m moduleService.selftest_manifests)
         else (cd "$FW" && PYTHONPATH=.:modules python3 -m moduleService.manifests "$SUB" "$@"); fi ;;
+    submersion)
+        # sub-3: the submersible-or-constant mark (polariSubmersion/marks.py, custom code in the core, ruling S6).
+        # Host-side + static: reads and writes polari-app.json only.
+        SUB="${1:-list}"; shift || true
+        case "$SUB" in
+            list|check|constant|submersible|unmark|sets) (cd "$FW" && PYTHONPATH=.:modules python3 -m polariSubmersion.marks "$SUB" "$@") ;;
+            selftest) (cd "$FW" && PYTHONPATH=.:modules python3 polariSubmersion/selftest_marks.py) ;;
+            *) die "pol modules submersion list|check|constant <module>...|submersible <module>...|unmark <module>...|sets [<json>]|selftest" ;;
+        esac ;;
     testplan)
         # tcov-1/2: test coverage by app — the module→app hierarchy, the
         # standard-computer budget, benchmarks under cgroup limits, and the
