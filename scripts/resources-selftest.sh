@@ -203,6 +203,9 @@ out=$(POLARI_FREECAD="$OPT/freecadcmd" bash -c "PATH='$BIN:$PATH' bash '$HERE/re
 has 'tools: the knob POLARI_<TOOL> names a program' "freecad          knob     $OPT/freecadcmd" "$out"
 out=$(POLARI_FREECAD="$OPT/notes.txt" bash -c "PATH='$BIN:$PATH' bash '$HERE/resources.sh' tools --api $API" 2>&1)
 has 'tools: a knob that names no program is said, and the tool is missing' "freecad          missing   (POLARI_FREECAD names $OPT/notes.txt, which is not a program)" "$out"
+printf '#!/bin/bash\necho "Color management: using fallback mode for management"\necho "Blender 3.0.1"\n' > "$OPT/noisy"; chmod +x "$OPT/noisy"
+out=$(tools --path "blender=$OPT/noisy" --api $API 2>&1)
+has 'tools: warnings printed before the version are not taken for it' "blender          stated   $OPT/noisy   Blender 3.0.1" "$out"
 out=$(tools --no-version --api $API 2>&1)
 has 'tools --no-version: found, and no program was started' "$BIN/pol-st-blender   version not said" "$out"
 

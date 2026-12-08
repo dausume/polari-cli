@@ -14,17 +14,20 @@ Where each tool is looked for, first hit wins:
   knob     the environment knob the backend names for it (POLARI_BLENDER ...), when it points at a program
   path     the probe name on the PATH
 
-The version is the first line the program prints for `--version` within 5 seconds ('' when it does not say).
+The version is the first line with a number like 3.6 that the program prints for `--version` within 5 seconds
+(else its first line; '' when it does not say).
 Nothing is installed, moved or written.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
 
 VERSION_TIMEOUT_S = 5
+VERSION_LIKE = re.compile(r'\d+\.\d+')
 
 
 def is_program(path):
@@ -37,10 +40,9 @@ def version_of(program):
                               stderr=subprocess.STDOUT, timeout=VERSION_TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return ''
-    for line in done.stdout.decode('utf-8', 'replace').splitlines():
-        if line.strip():
-            return ' '.join(line.split())[:160]
-    return ''
+    lines = [' '.join(l.split())[:160] for l in done.stdout.decode('utf-8', 'replace').splitlines() if l.strip()]
+    # Some programs print warnings first (an older Blender: two "Color management" lines, then "Blender 3.0.1").
+    return next((l for l in lines if VERSION_LIKE.search(l)), lines[0] if lines else '')
 
 
 def read_tool(entry, stated, ask_version):
