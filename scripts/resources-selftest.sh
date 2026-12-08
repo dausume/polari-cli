@@ -3,12 +3,14 @@
 # no backend, no real container asked. Asserts: the device reading (memory, swap, both disks, containers largest
 # first), that --record sends only the node-row fields, the doors each verb calls, --json verbatim, exit 0 / 1
 # (refused, or the fit says no) / 2 (unreachable or usage), path segments URL-encoded, TLS never bypassed.
+# `tools` (iwd-7a): fake programs on a fake PATH; which wanted programs are here (PATH, knob, stated path), that
+# --record sends the whole reading to the record solution, that a solution's refusal is exit 1.
 #
 #   resources-selftest.sh [-v] [--help]   → prints N/N and exits non-zero on a miss
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERBOSE=0
-case "${1:-}" in -v) VERBOSE=1 ;; --help|-h) sed -n '2,7p' "$0"; exit 0 ;; esac
+case "${1:-}" in -v) VERBOSE=1 ;; --help|-h) sed -n '2,9p' "$0"; exit 0 ;; esac
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$VERBOSE" = 1 ] && printf '  ok   %s\n' "$1" || true; }
@@ -21,10 +23,10 @@ BIN="$T/bin"; mkdir -p "$BIN"; LOG="$T/curl.log"; BODY="$T/curl-body"; CANNED="$
 cat > "$BIN/curl" <<SH
 #!/bin/bash
 printf '%s\n' "\$*" >> "$LOG"
-out=''; want_code=0; args=("\$@")
-for ((i=0; i<\${#args[@]}; i++)); do case "\${args[i]}" in -o) out="\${args[i+1]}" ;; -w) want_code=1 ;; --data-binary) [ "\${args[i+1]}" = "@-" ] && cat > "$BODY" ;; esac; done
+out=''; want_code=0; args=("\$@"); n=\$(wc -l < "$LOG"); canned="$CANNED"; [ -f "$CANNED.\$n" ] && canned="$CANNED.\$n"
+for ((i=0; i<\${#args[@]}; i++)); do case "\${args[i]}" in -o) out="\${args[i+1]}" ;; -w) want_code=1 ;; --data-binary) [ "\${args[i+1]}" = "@-" ] && { cat > "$BODY"; cp "$BODY" "$BODY.\$n"; } ;; esac; done
 rc=\$(cat "$CURLRC" 2>/dev/null || echo 0); [ "\$rc" != 0 ] && { echo "curl: (\$rc) Failed to connect" >&2; exit "\$rc"; }
-[ -n "\$out" ] && cat "$CANNED" > "\$out" || cat "$CANNED"
+[ -n "\$out" ] && cat "\$canned" > "\$out" || cat "\$canned"
 [ "\$want_code" = 1 ] && cat "$CODE"
 exit 0
 SH
@@ -45,7 +47,9 @@ printf 'MemTotal:       16265000 kB\nMemFree:          500000 kB\nMemAvailable: 
 printf 'cpu  100 0 100 800 0 0 0 0 0 0\n' > "$PROC/stat"
 printf '0.50 0.40 0.30 1/100 1234\n' > "$PROC/loadavg"
 printf 'processor\t: 0\nphysical id\t: 0\ncore id\t\t: 0\n\nprocessor\t: 1\nphysical id\t: 0\ncore id\t\t: 1\n\n' > "$PROC/cpuinfo"
-set_reply() { printf '%s' "$1" > "$CANNED"; echo "${2:-200}" > "$CODE"; echo "${3:-0}" > "$CURLRC"; : > "$LOG"; rm -f "$BODY"; }
+set_reply() { printf '%s' "$1" > "$CANNED"; echo "${2:-200}" > "$CODE"; echo "${3:-0}" > "$CURLRC"; : > "$LOG"; rm -f "$BODY" "$BODY".* "$CANNED".*; }
+# then_reply N BODY — the Nth call after set_reply answers BODY instead (a verb that calls the backend more than once).
+then_reply() { printf '%s' "$2" > "$CANNED.$1"; }
 pol() { ( env PATH="$BIN:$PATH" POL_RES_PROC="$PROC" POL_RES_SAMPLE_S=0 bash "$HERE/resources.sh" "$@" ); }
 API=https://api.fake.invalid
 
@@ -159,6 +163,115 @@ eq  'fit no --json: verbatim' "$(cat "$CANNED")" "$out"
 out=$(pol fit pol-core 2>&1); rc=$?
 eq  'fit without modules: exit 2' 2 "$rc"
 
+# ---------------------------------------------------------------- tools: which wanted programs this device has
+# Fake programs: `blender` on the PATH, a FreeCAD that is only reachable by a stated path or its knob, and one
+# program that is nowhere. The probe names are made up so a real install on the testing machine cannot answer.
+cat > "$BIN/pol-st-blender" <<'SH'
+#!/bin/bash
+[ "$1" = --version ] && printf '\nBlender 3.6.23\n\tbuild date: 2025-01-01\n'
+SH
+OPT="$T/opt"; mkdir -p "$OPT"
+printf '#!/bin/bash\necho "FreeCAD 1.1.4 Revision: 1 (Git)"\n' > "$OPT/freecadcmd"; printf 'not a program\n' > "$OPT/notes.txt"
+chmod +x "$BIN/pol-st-blender" "$OPT/freecadcmd"
+door() { printf '{"success": true, "solutionName": "x", "trace": {"status": "completed", "finalReturnValue": %s}}' "$1"; }
+WANTED='{"ok": true, "module": "", "count": 3, "conflicts": [{"tool": "make", "probes": ["gmake", "make"]}], "tools": [{"tool": "blender", "probe": "pol-st-blender", "knob": "POLARI_BLENDER", "modules": ["mechanical"]}, {"tool": "freecad", "probe": "pol-st-freecadcmd", "knob": "POLARI_FREECAD", "modules": ["mechanical"]}, {"tool": "ngspice", "probe": "pol-st-not-installed", "knob": "POLARI_NGSPICE", "modules": ["computelod", "hwdigital"]}]}'
+tools() { ( env -u POLARI_BLENDER -u POLARI_FREECAD -u POLARI_NGSPICE PATH="$BIN:$PATH" bash "$HERE/resources.sh" tools "$@" ); }
+body_of() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2" 2>&1; }
+
+set_reply "$(door "$WANTED")"
+out=$(tools --api $API 2>&1); rc=$?
+eq  'tools: exit 0' 0 "$rc"
+has 'tools: the generic solution door' "-X POST" "$(cat "$LOG")"
+has 'tools: the generic solution door, by path' "$API/executeSolutionStepped" "$(cat "$LOG")"
+eq  'tools: only the question is sent, nothing is written' 1 "$(wc -l < "$LOG" | tr -d ' ')"
+eq  'tools: the solution asked for' 'resources-run-tools-wanted' "$(body_of "$BODY" 'd["solutionName"]')"
+has 'tools: found on the PATH, with the first line of its version' "blender          path     $BIN/pol-st-blender   Blender 3.6.23   for mechanical" "$out"
+has 'tools: a program that is not here is said to be missing' 'freecad          missing   for mechanical' "$out"
+has 'tools: the modules that ask for it are named' 'ngspice          missing   for computelod, hwdigital' "$out"
+has 'tools: the count' '1 of 3 here' "$out"
+has 'tools: a tool named with two programs is said, not looked for' 'NOT looked for: make is named with different programs (gmake, make)' "$out"
+hasnt 'tools: nothing is said to be recorded' 'recorded as' "$out"
+
+out=$(tools --module mechanical --api $API 2>&1)
+eq  'tools --module: the module is the input' 'mechanical' "$(body_of "$BODY" 'd["inputParams"]["module"]')"
+
+out=$(tools --path "freecad=$OPT/freecadcmd" --api $API 2>&1); rc=$?
+eq  'tools --path: exit 0' 0 "$rc"
+has 'tools --path: a stated program is found as stated' "freecad          stated   $OPT/freecadcmd   FreeCAD 1.1.4 Revision: 1 (Git)" "$out"
+has 'tools --path: the count' '2 of 3 here' "$out"
+out=$(POLARI_FREECAD="$OPT/freecadcmd" bash -c "PATH='$BIN:$PATH' bash '$HERE/resources.sh' tools --api $API" 2>&1)
+has 'tools: the knob POLARI_<TOOL> names a program' "freecad          knob     $OPT/freecadcmd" "$out"
+out=$(POLARI_FREECAD="$OPT/notes.txt" bash -c "PATH='$BIN:$PATH' bash '$HERE/resources.sh' tools --api $API" 2>&1)
+has 'tools: a knob that names no program is said, and the tool is missing' "freecad          missing   (POLARI_FREECAD names $OPT/notes.txt, which is not a program)" "$out"
+out=$(tools --no-version --api $API 2>&1)
+has 'tools --no-version: found, and no program was started' "$BIN/pol-st-blender   version not said" "$out"
+
+out=$(tools --path "freecad=$OPT/notes.txt" --api $API 2>&1); rc=$?
+eq  'tools --path to something that is not a program: exit 2' 2 "$rc"
+has 'tools --path to something that is not a program: said' 'that is not a program on this device' "$out"
+out=$(tools --path "kicad=$OPT/freecadcmd" --api $API 2>&1); rc=$?
+eq  'tools --path for a tool nobody asks for: exit 2' 2 "$rc"
+has 'tools --path for a tool nobody asks for: the asked-for tools are named' 'asked for: blender, freecad, ngspice' "$out"
+out=$(tools --path freecad --api $API 2>&1); rc=$?
+eq  'tools --path without =: exit 2' 2 "$rc"
+
+out=$(tools --json --api $API 2>&1); rc=$?
+eq  'tools --json: exit 0' 0 "$rc"
+eq  'tools --json: the reading in the shape the record analysis takes' 'found_by,notes,probe,program_path,tool,version' "$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(",".join(sorted(d["readings"][0])) if d.get("observed_at") else "no time")' 2>&1)"
+
+# tools --record: two calls, the question and then the reading
+set_reply "$(door "$WANTED")"
+then_reply 2 "$(door '{"ok": true, "node": "pol-core", "found": 2, "missing": 1, "rows": []}')"
+out=$(tools --record pol-core --path "freecad=$OPT/freecadcmd" --api $API 2>&1); rc=$?
+eq  'tools --record: exit 0' 0 "$rc"
+eq  'tools --record: two calls' 2 "$(wc -l < "$LOG" | tr -d ' ')"
+eq  'tools --record: the second call is the record solution' 'resources-run-tools-record' "$(body_of "$BODY.2" 'd["solutionName"]')"
+eq  'tools --record: the node is named in the input' 'pol-core' "$(body_of "$BODY.2" 'd["inputParams"]["node"]')"
+eq  'tools --record: every wanted tool is in the reading, found or not' 'blender:path,freecad:stated,ngspice:' "$(body_of "$BODY.2" '",".join(r["tool"] + ":" + r["found_by"] for r in d["inputParams"]["readings"])')"
+eq  'tools --record: the time of the look is sent' True "$(body_of "$BODY.2" 'd["inputParams"]["observed_at"].startswith("20")')"
+has 'tools --record: said plainly' 'recorded as NodeInstalledTool rows for the node pol-core' "$out"
+hasnt 'tools --record: TLS never bypassed' ' -k ' " $(cat "$LOG") "
+
+set_reply "$(door "$WANTED")"
+then_reply 2 "$(door '{"ok": false, "node": "nowhere", "error": "no PolariNodeMachine row named \"nowhere\""}')"
+out=$(tools --record nowhere --api $API 2>&1); rc=$?
+eq  'tools --record refused: exit 1' 1 "$rc"
+has 'tools --record refused: the backend'"'"'s words' 'no PolariNodeMachine row named' "$out"
+hasnt 'tools --record refused: nothing is said to be recorded' 'recorded as' "$out"
+set_reply "$(door "$WANTED")"
+then_reply 2 "$(door '{"ok": false, "node": "nowhere", "error": "no PolariNodeMachine row named \"nowhere\""}')"
+out=$(tools --record nowhere --json --api $API 2>/dev/null); rc=$?
+eq  'tools --record refused --json: exit 1' 1 "$rc"
+eq  'tools --record refused --json: the answer itself' 'False' "$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ok"])' 2>&1)"
+out=$(tools --record 2>&1); rc=$?
+eq  'tools --record without a node: exit 2' 2 "$rc"
+
+set_reply '{"success": true, "trace": {"status": "failed", "errorSummary": "analysis resources-tools-wanted is disabled on its row"}}'
+out=$(tools --api $API 2>&1); rc=$?
+eq  'tools: a solution that returns nothing is a refusal, exit 1' 1 "$rc"
+has 'tools: and the reason the engine gave is said' 'disabled on its row' "$out"
+set_reply '{"success": false, "error": "Solution \"resources-run-tools-wanted\" not found"}' 404
+out=$(tools --api $API 2>&1); rc=$?
+eq  'tools: a backend without the solution refuses, exit 1' 1 "$rc"
+has 'tools: with its words' 'not found' "$out"
+
+# tools --recorded: the rows as they stand, nothing looked for
+set_reply "$(door '{"ok": true, "node": "", "count": 2, "found": 1, "rows": [{"name": "blender@pol-core", "tool": "blender", "node_name": "pol-core", "state": "found", "program_path": "/opt/blender/blender", "version": "Blender 3.6.23", "found_by": "knob", "probe": "blender", "last_seen_at": "2026-12-07T19:00:00+00:00", "checked_at": "2026-12-07T19:00:00+00:00", "notes": ""}, {"name": "freecad@pol-core", "tool": "freecad", "node_name": "pol-core", "state": "missing", "program_path": "/opt/freecad/freecadcmd", "version": "FreeCAD 1.1.4", "found_by": "stated", "probe": "freecadcmd", "last_seen_at": "2026-12-06T08:00:00+00:00", "checked_at": "2026-12-07T19:00:00+00:00", "notes": ""}]}')"
+out=$(tools --recorded --api $API 2>&1); rc=$?
+eq  'tools --recorded: exit 0' 0 "$rc"
+eq  'tools --recorded: the list solution, every device' 'resources-run-tools-list|' "$(body_of "$BODY" 'd["solutionName"] + "|" + d["inputParams"]["node"]')"
+has 'tools --recorded: a found row' 'blender          knob     /opt/blender/blender   Blender 3.6.23   on pol-core, looked 2026-12-07T19:00:00' "$out"
+has 'tools --recorded: a row that went missing says where and when it was last seen' 'freecad          missing   last seen 2026-12-06T08:00:00 at /opt/freecad/freecadcmd   on pol-core' "$out"
+tools --recorded 'pol core' --api $API >/dev/null 2>&1
+eq  'tools --recorded <node>: the node is the input' 'pol core' "$(body_of "$BODY" 'd["inputParams"]["node"]')"
+set_reply "$(door '{"ok": true, "node": "econ-core", "count": 0, "found": 0, "rows": []}')"
+out=$(tools --recorded econ-core --api $API 2>&1)
+has 'tools --recorded: no reading yet says how to take one' 'no reading yet for econ-core (pol resources tools --record <node>, run on that device)' "$out"
+out=$(tools --recorded --record pol-core --api $API 2>&1); rc=$?
+eq  'tools --recorded with --record: usage, exit 2' 2 "$rc"
+out=$(tools --nonsense --api $API 2>&1); rc=$?
+eq  'tools with an unknown flag: exit 2' 2 "$rc"
+
 # ---------------------------------------------------------------- unreachable / unknown / help
 set_reply '' 000 7
 out=$(pol nodes --api $API 2>&1); rc=$?
@@ -168,7 +281,7 @@ out=$(pol nonsense 2>&1); rc=$?
 eq  'unknown verb: exit 2' 2 "$rc"
 out=$(pol help 2>&1); rc=$?
 eq  'help: exit 0' 0 "$rc"
-for v in 'device --record <node>' 'nodes' 'refresh <node>' 'profiles [<subject>]' 'measure <subject>' 'fit <node>'; do has "help names: $v" "$v" "$out"; done
+for v in 'device --record <node>' 'nodes' 'refresh <node>' 'profiles [<subject>]' 'measure <subject>' 'fit <node>' 'tools --record <node>' 'tools --recorded [<node>]' '--path <tool>=<program>'; do has "help names: $v" "$v" "$out"; done
 has 'the command is registered in index.js' "script: 'resources.sh'" "$(cat "$HERE/../index.js")"
 
 echo "$PASS/$((PASS+FAIL)) resources-selftest checks passed"; [ "$FAIL" -eq 0 ]

@@ -1,7 +1,9 @@
 #!/bin/bash
 # resources.sh — `pol resources`: what a device has free, and what Polari's resource rows say (iwd arc).
-# No ledger of its own: `device` reads this machine; every other verb is a door the resources module already
-# has (PolariNodeMachine specs, ModuleResourceProfile rows, the fit verdict). Never root, never a placement.
+# No ledger of its own: `device` and `tools` read this machine; every other verb is a door the resources module
+# already has (PolariNodeMachine specs, ModuleResourceProfile rows, the fit verdict). `tools` (iwd-7a) runs the
+# module's three tool analyses as solutions through the generic door and keeps NodeInstalledTool rows.
+# Never root, never a placement.
 #
 #   pol resources help
 set -u
@@ -29,6 +31,16 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
   ${CYAN}fit <node> <module>[,<module>…]${NC} would these modules fit on that node: yes | tight | no
                                   GET  /api/topology/fit   (exit 1 when the answer is no)
 
+  ${CYAN}tools${NC}                           which of the programs the manifests name THIS device has (FreeCAD, Blender …):
+                                  where, which version, how it was found. Asks the backend which programs are
+                                  wanted, then looks here; a program is only started to ask its version
+                                    ${CYAN}--module <module>${NC}        only the programs that module names
+                                    ${CYAN}--path <tool>=<program>${NC}  state where one is (else: its POLARI_<TOOL> knob, then the PATH)
+                                    ${CYAN}--no-version${NC}             start no program at all
+  ${CYAN}tools --record <node>${NC}           the same, and WRITES one NodeInstalledTool row per program for that node
+  ${CYAN}tools --recorded [<node>]${NC}       the rows as they stand (nothing is looked for)
+                                  all three run a solution: POST /executeSolutionStepped  resources-run-tools-wanted | -record | -list
+
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
 USAGE
@@ -39,6 +51,25 @@ USAGE
 show() { if [ "$JSON" = 1 ]; then printf '%s\n' "$1"; else printf '%s' "$1" | pretty "$2"; fi; }
 # call METHOD PATH [BODY] — sets RESP; on a refusal or no answer prints the body for --json and exits with pol_api's code.
 call() { local rc=0; RESP=$(pol_api "$@") || rc=$?; [ $rc -eq 0 ] || { [ "$JSON" = 1 ] && printf '%s\n' "$RESP"; exit $rc; }; }
+
+# solve SOLUTION 'input params as JSON' — runs a one-call solution through the generic door; sets RESULT to what it
+# returned. Exit 1 with the solution's words when it says no, 2 when no backend answered.
+solve() {
+    local body rc=0
+    body=$(python3 -c 'import json,sys; print(json.dumps({"solutionName": sys.argv[1], "inputParams": json.loads(sys.argv[2])}))' "$1" "$2") || exit 2
+    call POST /executeSolutionStepped "$body"
+    RESULT=$(printf '%s' "$RESP" | python3 "$SCRIPT_DIR/lib/solution_result.py") || rc=$?
+    [ $rc -eq 0 ] || { [ "$JSON" = 1 ] && printf '%s\n' "$RESULT"; exit 1; }
+}
+
+TOOL_LINE='
+def tool_line(r, where=""):
+    if r.get("program_path") and r.get("state", "found") == "found":
+        return "  %-16s %-8s %s   %s%s" % (r["tool"], r.get("found_by", ""), r["program_path"], r.get("version") or "version not said", where)
+    was = ("   last seen %s at %s" % ((r.get("last_seen_at") or "")[:19], r["program_path"])) if r.get("program_path") else ""
+    note = ("   (%s)" % r["notes"]) if r.get("notes") else ""
+    return "  %-16s missing%s%s%s" % (r["tool"], was, note, where)
+'
 
 NODE_LINE='
 def node_line(n):
@@ -150,6 +181,48 @@ if d.get("unprofiled"):
     print("  NOT counted, no cost row yet: " + ", ".join(d["unprofiled"]))
 '
         [ "$(printf '%s' "$RESP" | pretty 'print(d.get("feasible"))')" = no ] && exit 1 ;;
+    tools)
+        record=''; module=''; recorded=0; rnode=''; reader=()
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --record) [ -n "${2:-}" ] || { log_error "usage: pol resources tools --record <node>"; exit 2; }; record=$2; shift 2 ;;
+                --module) [ -n "${2:-}" ] || { log_error "--module needs a module id"; exit 2; }; module=$2; shift 2 ;;
+                --path) [ -n "${2:-}" ] || { log_error "--path needs <tool>=<program>"; exit 2; }; reader+=(--path "$2"); shift 2 ;;
+                --no-version) reader+=(--no-version); shift ;;
+                --recorded) recorded=1; shift; case "${1:-}" in ''|--*) ;; *) rnode=$1; shift ;; esac ;;
+                *) log_error "unknown: pol resources tools $1"; exit 2 ;;
+            esac
+        done
+        if [ "$recorded" = 1 ]; then
+            [ -z "$record$module" ] && [ ${#reader[@]} -eq 0 ] || { log_error "--recorded only reads the rows: it takes a node and nothing else"; exit 2; }
+            solve resources-run-tools-list "$(python3 -c 'import json,sys; print(json.dumps({"node": sys.argv[1]}))' "$rnode")"
+            show "$RESULT" "$TOOL_LINE"'
+for r in d.get("rows", []):
+    print(tool_line(r, "   on %s, looked %s" % (r.get("node_name"), (r.get("checked_at") or "")[:19])))
+if not d.get("rows"):
+    print("  no reading yet%s (pol resources tools --record <node>, run on that device)" % ((" for " + d["node"]) if d.get("node") else ""))
+'
+            exit 0
+        fi
+        solve resources-run-tools-wanted "$(python3 -c 'import json,sys; print(json.dumps({"module": sys.argv[1]}))' "$module")"
+        WANTED=$RESULT
+        READING=$(printf '%s' "$WANTED" | python3 "$SCRIPT_DIR/lib/tool_reading.py" "${reader[@]+"${reader[@]}"}") || exit 2
+        if [ -n "$record" ]; then
+            solve resources-run-tools-record "$(printf '%s' "$READING" | NODE="$record" pretty 'import os; print(json.dumps({"node": os.environ["NODE"], "readings": d["readings"], "observed_at": d["observed_at"]}))')"
+        fi
+        if [ "$JSON" = 1 ]; then printf '%s\n' "$READING"; exit 0; fi
+        printf '%s' "$READING" | RECORDED="$record" WANTED="$WANTED" pretty "$TOOL_LINE"'
+import os
+wanted = {w["tool"]: w for w in json.loads(os.environ["WANTED"]).get("tools", [])}
+for r in d["readings"]:
+    print(tool_line(r, "   for " + ", ".join(wanted.get(r["tool"], {}).get("modules", []))))
+found = sum(1 for r in d["readings"] if r["program_path"])
+print("  %d of %d here" % (found, len(d["readings"])))
+for c in json.loads(os.environ["WANTED"]).get("conflicts", []):
+    print("  NOT looked for: %s is named with different programs (%s)" % (c["tool"], ", ".join(c["probes"])))
+if os.environ.get("RECORDED"):
+    print("  [ OK ] recorded as NodeInstalledTool rows for the node " + os.environ["RECORDED"])
+' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
 esac
 exit 0
