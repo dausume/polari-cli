@@ -3,7 +3,7 @@
 
 A Polari backend in a container cannot see the device's own programs, so the look happens here.
 
-stdin   the answer of the analysis resources-tools-wanted: {"tools": [{"tool", "probe", "knob", "modules"}]}
+stdin   the answer of the analysis resources-tools-wanted: {"tools": [{"tool", "probe", "probes", "knob", "modules"}]}
 args    --path TOOL=/abs/path   a person states where one tool is (repeatable)
         --no-version            do not start any program to ask its version
 stdout  {"observed_at": ISO, "readings": [{tool, probe, program_path, version, found_by, notes}]}
@@ -12,7 +12,7 @@ stdout  {"observed_at": ISO, "readings": [{tool, probe, program_path, version, f
 Where each tool is looked for, first hit wins:
   stated   the --path given for it (must be a program, else exit 2: a stated path is never silently dropped)
   knob     the environment knob the backend names for it (POLARI_BLENDER ...), when it points at a program
-  path     the probe name on the PATH
+  path     each program name the backend gives for it (`probes`: freecadcmd, then a snap's freecad.cmd), on the PATH
 
 The version is the first line with a number like 3.6 that the program prints for `--version` within 5 seconds
 (else its first line; '' when it does not say).
@@ -47,6 +47,7 @@ def version_of(program):
 
 def read_tool(entry, stated, ask_version):
     tool, probe, knob = entry['tool'], entry.get('probe', ''), entry.get('knob', '')
+    names = [n for n in (entry.get('probes') or [probe]) if isinstance(n, str) and n]
     path, found_by, notes = '', '', ''
     if tool in stated:
         path, found_by = stated[tool], 'stated'
@@ -57,7 +58,7 @@ def read_tool(entry, stated, ask_version):
         else:
             if named:
                 notes = '%s names %s, which is not a program' % (knob, named)
-            on_path = shutil.which(probe) if probe else None
+            on_path = next((p for p in map(shutil.which, names) if p), None)
             if on_path:
                 path, found_by = os.path.abspath(on_path), 'path'
     return {'tool': tool, 'probe': probe, 'program_path': path,

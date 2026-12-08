@@ -222,6 +222,19 @@ out=$(tools --json --api $API 2>&1); rc=$?
 eq  'tools --json: exit 0' 0 "$rc"
 eq  'tools --json: the reading in the shape the record analysis takes' 'found_by,notes,probe,program_path,tool,version' "$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(",".join(sorted(d["readings"][0])) if d.get("observed_at") else "no time")' 2>&1)"
 
+# a tool that goes by several program names (FreeCAD: freecadcmd, or a snap's freecad.cmd): each is tried, in order
+SNAP="$T/snapbin"; mkdir -p "$SNAP"
+printf '#!/bin/bash\necho "FreeCAD 1.1.4 Revision: 2 (Git)"\n' > "$SNAP/pol-st-freecad.cmd"; chmod +x "$SNAP/pol-st-freecad.cmd"
+SEVERAL='{"ok": true, "module": "", "count": 1, "conflicts": [], "tools": [{"tool": "freecad", "probe": "pol-st-freecadcmd", "probes": ["pol-st-freecadcmd", "pol-st-freecad.cmd"], "knob": "POLARI_FREECAD", "modules": ["mechanical"]}]}'
+set_reply "$(door "$SEVERAL")"
+out=$(tools --api $API 2>&1)
+has 'tools: with none of its program names on the PATH a tool is missing' 'freecad          missing   for mechanical' "$out"
+out=$(PATH="$SNAP:$PATH" tools --api $API 2>&1)
+has 'tools: a tool is found under its second program name' "freecad          path     $SNAP/pol-st-freecad.cmd   FreeCAD 1.1.4 Revision: 2 (Git)" "$out"
+printf '#!/bin/bash\necho "FreeCAD 1.1.4 Revision: 3 (Git)"\n' > "$SNAP/pol-st-freecadcmd"; chmod +x "$SNAP/pol-st-freecadcmd"
+out=$(PATH="$SNAP:$PATH" tools --api $API 2>&1)
+has 'tools: the first program name wins when both are here' "freecad          path     $SNAP/pol-st-freecadcmd   FreeCAD 1.1.4 Revision: 3 (Git)" "$out"
+
 # tools --record: two calls, the question and then the reading
 set_reply "$(door "$WANTED")"
 then_reply 2 "$(door '{"ok": true, "node": "pol-core", "found": 2, "missing": 1, "rows": []}')"
