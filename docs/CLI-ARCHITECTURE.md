@@ -2,7 +2,7 @@
 
 Two-tier dispatch, copied deliberately from the Isle-Mesh `isle` CLI (the
 reference implementation lives on isle-core at
-`/home/detts/Isle-Mesh/isle-cli/`).
+`~/Isle-Mesh/isle-cli/`).
 
 ## Tier 1 — `index.js` (Node dispatcher)
 
