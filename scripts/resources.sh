@@ -1,0 +1,228 @@
+#!/bin/bash
+# resources.sh — `pol resources`: what a device has free, and what Polari's resource rows say (iwd arc).
+# No ledger of its own: `device` and `tools` read this machine; every other verb is a door the resources module
+# already has (PolariNodeMachine specs, ModuleResourceProfile rows, the fit verdict). `tools` (iwd-7a) runs the
+# module's three tool analyses as solutions through the generic door and keeps NodeInstalledTool rows.
+# Never root, never a placement.
+#
+#   pol resources help
+set -u
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/log.sh"
+source "$SCRIPT_DIR/lib/pol-api.sh"
+
+usage() {
+printf '%b\n' "$(cat <<USAGE
+${BOLD}pol resources${NC} — read what a device has free before and after something is added (read-only unless said)
+
+  Shared flags: ${CYAN}--api URL${NC}  ${CYAN}--json${NC}   Exit: 0 ok · 1 refused (backend's words on stderr) · 2 unreachable / usage
+
+  ${CYAN}device${NC}                          THIS device now: CPUs, memory, swap, disks, load, memory per container
+                                  (local; docker is only asked, nothing is changed)
+  ${CYAN}device --record <node>${NC}          the same, and WRITES the reading onto the node's row
+                                  POST /api/topology/nodes/<node>/resources   (swap and containers are not recorded:
+                                  the row has no field for them)
+  ${CYAN}nodes${NC}                           every node's recorded reading and its age   GET  /api/topology/resources
+  ${CYAN}node <node>${NC}                     one node's recorded reading                 GET  /api/topology/nodes/<node>/resources
+  ${CYAN}refresh <node>${NC}                  the backend re-observes the node itself     POST /api/topology/nodes/<node>/refresh-resources
+  ${CYAN}profiles [<subject>]${NC}            what each module or engine is said to cost  GET  /api/resources/profiles
+  ${CYAN}measure <subject> [--url U]${NC}     measure a module or an engine worker; WRITES the measured values onto its profile
+                                  POST /api/resources/measure
+  ${CYAN}fit <node> <module>[,<module>…]${NC} would these modules fit on that node: yes | tight | no
+                                  GET  /api/topology/fit   (exit 1 when the answer is no)
+
+  ${CYAN}tools${NC}                           which of the programs the manifests name THIS device has (FreeCAD, Blender …):
+                                  where, which version, how it was found. Asks the backend which programs are
+                                  wanted, then looks here; a program is only started to ask its version
+                                    ${CYAN}--module <module>${NC}        only the programs that module names
+                                    ${CYAN}--path <tool>=<program>${NC}  state where one is (else: its POLARI_<TOOL> knob, then the PATH)
+                                    ${CYAN}--no-version${NC}             start no program at all
+  ${CYAN}tools --record <node>${NC}           the same, and WRITES one NodeInstalledTool row per program for that node
+  ${CYAN}tools --recorded [<node>]${NC}       the rows as they stand (nothing is looked for)
+                                  all three run a solution: POST /executeSolutionStepped  resources-run-tools-wanted | -record | -list
+
+  Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
+  Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
+USAGE
+)"
+}
+
+# show RESP 'python snippet over d' — --json prints the body verbatim, else the snippet prints it for a person.
+show() { if [ "$JSON" = 1 ]; then printf '%s\n' "$1"; else printf '%s' "$1" | pretty "$2"; fi; }
+# call METHOD PATH [BODY] — sets RESP; on a refusal or no answer prints the body for --json and exits with pol_api's code.
+call() { local rc=0; RESP=$(pol_api "$@") || rc=$?; [ $rc -eq 0 ] || { [ "$JSON" = 1 ] && printf '%s\n' "$RESP"; exit $rc; }; }
+
+# solve SOLUTION 'input params as JSON' — runs a one-call solution through the generic door; sets RESULT to what it
+# returned. Exit 1 with the solution's words when it says no, 2 when no backend answered.
+solve() {
+    local body rc=0
+    body=$(python3 -c 'import json,sys; print(json.dumps({"solutionName": sys.argv[1], "inputParams": json.loads(sys.argv[2])}))' "$1" "$2") || exit 2
+    call POST /executeSolutionStepped "$body"
+    RESULT=$(printf '%s' "$RESP" | python3 "$SCRIPT_DIR/lib/solution_result.py") || rc=$?
+    [ $rc -eq 0 ] || { [ "$JSON" = 1 ] && printf '%s\n' "$RESULT"; exit 1; }
+}
+
+TOOL_LINE='
+def tool_line(r, where=""):
+    if r.get("program_path") and r.get("state", "found") == "found":
+        return "  %-16s %-8s %s   %s%s" % (r["tool"], r.get("found_by", ""), r["program_path"], r.get("version") or "version not said", where)
+    was = ("   last seen %s at %s" % ((r.get("last_seen_at") or "")[:19], r["program_path"])) if r.get("program_path") else ""
+    note = ("   (%s)" % r["notes"]) if r.get("notes") else ""
+    return "  %-16s missing%s%s%s" % (r["tool"], was, note, where)
+'
+
+NODE_LINE='
+def node_line(n):
+    if not n.get("hasSpecs"):
+        return "  %-12s not observed yet (pol resources device --record %s, run on that device)" % (n["name"], n["name"])
+    return "  %-12s %2d CPUs   memory %6.0f of %6.0f MB available   disk %5.0f GB free   %s, %s" % (
+        n["name"], n.get("logicalCpus", 0), n.get("availableRamMb", 0), n.get("totalRamMb", 0),
+        n.get("freeDiskMb", 0) / 1024.0, n.get("resourceSource", ""), (n.get("resourceObservedAt") or "no time recorded")[:19])
+'
+
+cmd="${1:-help}"; [ $# -gt 0 ] && shift
+case "$cmd" in help|-h|--help) usage; exit 0 ;; esac
+pol_api_flags "$@" || exit 2; set -- "${ARGS[@]+"${ARGS[@]}"}"
+
+case "$cmd" in
+    device)
+        record=''
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --record) [ -n "${2:-}" ] || { log_error "usage: pol resources device --record <node>"; exit 2; }; record=$2; shift 2 ;;
+                *) log_error "unknown: pol resources device $1"; exit 2 ;;
+            esac
+        done
+        READING=$(python3 "$SCRIPT_DIR/lib/device_reading.py") || { log_error "this device could not be read"; exit 2; }
+        if [ -n "$record" ]; then
+            SPECS=$(printf '%s' "$READING" | pretty 'print(json.dumps(d["specs"]))')
+            rc=0; RESP=$(pol_api POST "/api/topology/nodes/$(pol_api_enc "$record")/resources" "$SPECS") || rc=$?
+            if [ $rc -ne 0 ]; then [ "$JSON" = 1 ] && printf '%s\n' "$RESP"; exit $rc; fi
+        fi
+        if [ "$JSON" = 1 ]; then printf '%s\n' "$READING"; exit 0; fi
+        printf '%s' "$READING" | RECORDED="$record" pretty '
+import os
+s = d["specs"]; w = d["swap"]
+print("  CPUs        %d (%d cores)   in use %s%%   load %s" % (s["logical_cpus"], s["physical_cpus"], s["cpu_pct"], " ".join("%.2f" % x for x in d["load"])))
+print("  memory      %.0f MB available of %.0f MB (%s%% in use)" % (s["available_ram_mb"], s["total_ram_mb"], s["ram_pct"]))
+print("  swap        %.0f MB used of %.0f MB%s" % (w["used_mb"], w["total_mb"], "   <- nearly full" if w["total_mb"] and w["used_mb"] / w["total_mb"] > 0.9 else ""))
+for k in d["disks"]:
+    print("  disk        %.0f GB free of %.0f GB   %s (%s)%s" % (k["free_mb"] / 1024.0, k["total_mb"] / 1024.0, k["role"], k["path"], "   <- nearly full" if k["total_mb"] and k["free_mb"] / k["total_mb"] < 0.1 else ""))
+rows = d["containers"]
+if d.get("containers_note"):
+    print("  containers  not read: " + d["containers_note"])
+else:
+    print("  containers  %d running, %.0f MB together" % (len(rows), sum(r["memory_mb"] for r in rows)))
+    for r in rows:
+        cap = ("cap %.0f MB" % r["limit_mb"]) if r["limit_mb"] and r["limit_mb"] < s["total_ram_mb"] * 0.95 else "no cap"
+        print("    %7.0f MB  %-11s %s" % (r["memory_mb"], cap, r["name"]))
+if os.environ.get("RECORDED"):
+    print("  [ OK ] recorded on the node row " + os.environ["RECORDED"] + " (memory, disk and CPUs; not swap or containers)")
+' ;;
+    nodes)
+        call GET /api/topology/resources
+        show "$RESP" "$NODE_LINE"'
+for n in d.get("nodes", []):
+    print(node_line(n))
+' ;;
+    node)
+        [ -n "${1:-}" ] || { log_error "usage: pol resources node <node>"; exit 2; }
+        call GET "/api/topology/nodes/$(pol_api_enc "$1")/resources"
+        show "$RESP" "$NODE_LINE"'
+print(node_line(d["node"]))
+' ;;
+    refresh)
+        [ -n "${1:-}" ] || { log_error "usage: pol resources refresh <node>"; exit 2; }
+        call POST "/api/topology/nodes/$(pol_api_enc "$1")/refresh-resources"
+        show "$RESP" '
+s = d.get("specs", {})
+print("  [ OK ] %s observed (%s): memory %.0f MB available of %.0f MB" % (d.get("node"), d.get("source"), s.get("available_ram_mb", 0), s.get("total_ram_mb", 0)))
+' ;;
+    profiles)
+        if [ -n "${1:-}" ]; then
+            call GET "/api/modules/$(pol_api_enc "$1")/resource-profile"
+            show "$RESP" 'print(json.dumps(d, indent=2)[:4000])'
+        else
+            call GET /api/resources/profiles
+            show "$RESP" '
+for p in d.get("profiles", []):
+    f = p.get("floor", {}); i = p.get("install", {})
+    print("  %-26s %-7s memory %6.0f MB   disk %6.0f MB   image %6.0f MB   %s" % (
+        p.get("subjectName", ""), p.get("subjectKind", ""), f.get("minRamMb", 0), f.get("minDiskMb", 0), i.get("imageMb", 0), p.get("fidelity", "")))
+'
+        fi ;;
+    measure)
+        [ -n "${1:-}" ] || { log_error "usage: pol resources measure <subject> [--url U]"; exit 2; }
+        subject=$1; shift; url=''
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --url) [ -n "${2:-}" ] || { log_error "--url needs a URL"; exit 2; }; url=$2; shift 2 ;;
+                *) log_error "unknown: pol resources measure … $1"; exit 2 ;;
+            esac
+        done
+        BODY=$(python3 -c 'import json,sys; print(json.dumps({k: v for k, v in (("subject", sys.argv[1]), ("url", sys.argv[2])) if v}))' "$subject" "$url")
+        call POST /api/resources/measure "$BODY"
+        show "$RESP" '
+print("  [ OK ] measured: " + json.dumps({k: v for k, v in d.items() if k not in ("ok", "profile", "unmeasured")})[:600])
+for u in d.get("unmeasured", []):
+    print("         not measured: " + u)
+' ;;
+    fit)
+        [ -n "${1:-}" ] && [ -n "${2:-}" ] || { log_error "usage: pol resources fit <node> <module>[,<module>…]"; exit 2; }
+        call GET "/api/topology/fit?node=$(pol_api_enc "$1")&modules=$(pol_api_enc "$2")"
+        show "$RESP" '
+t = d.get("totals", {}); h = d.get("headroom", {})
+print("  fit on %s: %s   (the tightest resource: %s)" % (d.get("node"), d.get("feasible"), d.get("limitingResource")))
+print("  needs   memory %.0f MB   disk %.0f MB   threads %s" % (t.get("minRamMb", 0), t.get("pullDiskMb", 0), t.get("minThreads", 0)))
+print("  has     memory %.0f MB   disk %.0f MB   threads %s" % (h.get("availableRamMb", 0), h.get("freeDiskMb", 0), h.get("freeThreads", 0)))
+for m in d.get("perModule", []):
+    print("    %-22s memory %6.0f MB   disk %6.0f MB   %s" % (m.get("module"), m.get("minRamMb", 0), m.get("minDiskMb", 0), m.get("fidelity", "")))
+if d.get("unprofiled"):
+    print("  NOT counted, no cost row yet: " + ", ".join(d["unprofiled"]))
+'
+        [ "$(printf '%s' "$RESP" | pretty 'print(d.get("feasible"))')" = no ] && exit 1 ;;
+    tools)
+        record=''; module=''; recorded=0; rnode=''; reader=()
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --record) [ -n "${2:-}" ] || { log_error "usage: pol resources tools --record <node>"; exit 2; }; record=$2; shift 2 ;;
+                --module) [ -n "${2:-}" ] || { log_error "--module needs a module id"; exit 2; }; module=$2; shift 2 ;;
+                --path) [ -n "${2:-}" ] || { log_error "--path needs <tool>=<program>"; exit 2; }; reader+=(--path "$2"); shift 2 ;;
+                --no-version) reader+=(--no-version); shift ;;
+                --recorded) recorded=1; shift; case "${1:-}" in ''|--*) ;; *) rnode=$1; shift ;; esac ;;
+                *) log_error "unknown: pol resources tools $1"; exit 2 ;;
+            esac
+        done
+        if [ "$recorded" = 1 ]; then
+            [ -z "$record$module" ] && [ ${#reader[@]} -eq 0 ] || { log_error "--recorded only reads the rows: it takes a node and nothing else"; exit 2; }
+            solve resources-run-tools-list "$(python3 -c 'import json,sys; print(json.dumps({"node": sys.argv[1]}))' "$rnode")"
+            show "$RESULT" "$TOOL_LINE"'
+for r in d.get("rows", []):
+    print(tool_line(r, "   on %s, looked %s" % (r.get("node_name"), (r.get("checked_at") or "")[:19])))
+if not d.get("rows"):
+    print("  no reading yet%s (pol resources tools --record <node>, run on that device)" % ((" for " + d["node"]) if d.get("node") else ""))
+'
+            exit 0
+        fi
+        solve resources-run-tools-wanted "$(python3 -c 'import json,sys; print(json.dumps({"module": sys.argv[1]}))' "$module")"
+        WANTED=$RESULT
+        READING=$(printf '%s' "$WANTED" | python3 "$SCRIPT_DIR/lib/tool_reading.py" "${reader[@]+"${reader[@]}"}") || exit 2
+        if [ -n "$record" ]; then
+            solve resources-run-tools-record "$(printf '%s' "$READING" | NODE="$record" pretty 'import os; print(json.dumps({"node": os.environ["NODE"], "readings": d["readings"], "observed_at": d["observed_at"]}))')"
+        fi
+        if [ "$JSON" = 1 ]; then printf '%s\n' "$READING"; exit 0; fi
+        printf '%s' "$READING" | RECORDED="$record" WANTED="$WANTED" pretty "$TOOL_LINE"'
+import os
+wanted = {w["tool"]: w for w in json.loads(os.environ["WANTED"]).get("tools", [])}
+for r in d["readings"]:
+    print(tool_line(r, "   for " + ", ".join(wanted.get(r["tool"], {}).get("modules", []))))
+found = sum(1 for r in d["readings"] if r["program_path"])
+print("  %d of %d here" % (found, len(d["readings"])))
+for c in json.loads(os.environ["WANTED"]).get("conflicts", []):
+    print("  NOT looked for: %s is named with different programs (%s)" % (c["tool"], ", ".join(c["probes"])))
+if os.environ.get("RECORDED"):
+    print("  [ OK ] recorded as NodeInstalledTool rows for the node " + os.environ["RECORDED"])
+' ;;
+    *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
+esac
+exit 0
