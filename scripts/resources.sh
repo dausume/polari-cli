@@ -62,7 +62,7 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   and its host when no box we have takes it), each with its source and day read
   ${CYAN}compare${NC}                         RENT OR BUY: every offer against a need, its cost over the horizon, what it adds
                                   (the model it runs, the one it trains), the budget rule, and buy-vs-rent break-evens
-                                  in AI units, the same on CPU, GPU or ASIC: ATU = 1e18 parameter-tokens trained
+                                  in AI units, the same on CPU, GPU or ASIC: ATU = 1e18 parameter-tokens trained, AFTU = 1e18 fine-tuned
                                   (1B params x 1B tokens), AIU = 1e15 parameter-tokens decoded at int4
                                     need  ${CYAN}--hours-per-month H${NC} | ${CYAN}--train-params P${NC} [${CYAN}--train-tokens T${NC}] | ${CYAN}--atu A${NC} | ${CYAN}--work-pflop W${NC}
                                           ${CYAN}--months N${NC} (12)  ${CYAN}--need-memory-gb G${NC}
@@ -151,7 +151,8 @@ def one(x):
     ft = x.get("finetune") or {}
     if ft:
         ff, fp = ft["feasible"], ft["practical"]
-        print("    FINE-TUNE %s · %s  (%s: a pretrained %s on %s tokens = %g ATU buffered; %g GB; %s%s)" % (FE.get(ff["verdict"], ff["verdict"]), PR.get(fp["verdict"], "-"), ft["method"], ft["base_params"], ft["tokens"], ft["atu_buffered"], ft["memory_gb"], ft["time"]["buffered_text"] or "time unknown", (", $%.0f" % ft["cost"]["usd_buffered"]) if (ft.get("cost") or {}).get("usd_buffered") is not None else ""))
+        print("    FINE-TUNE %s · %s  (%s: a pretrained %s on %s tokens = %g AFTU bare, %g with the buffer; %g GB; %s%s)" % (FE.get(ff["verdict"], ff["verdict"]), PR.get(fp["verdict"], "-"), ft["method"], ft["base_params"], ft["tokens"], ft["aftu_bare"], ft["aftu_buffered"], ft["memory_gb"], ft["time"]["buffered_text"] or "time unknown", (", $%.0f" % ft["cost"]["usd_buffered"]) if (ft.get("cost") or {}).get("usd_buffered") is not None else ""))
+        print("              rate: %s AFTU/day (%s)" % (ft.get("aftu_per_day") if ft.get("aftu_per_day") is not None else "?", ft.get("rate_basis", "")))
         print("              feasible? %s" % ff["why"])
         if ff.get("could_hold_it"):
             print("              could hold it: %s" % ", ".join(ff["could_hold_it"]))
@@ -475,6 +476,7 @@ if not d.get("ok"):
     print("  " + d.get("error", "refused")); raise SystemExit
 k, u = d["knobs"], d["units"]
 print("  Units (%s): %s" % (u["version"], u["atu"]))
+print("  %s" % u["aftu"])
 print("  %s" % u["aiu"])
 j = d.get("job")
 need = ("%g busy hours a month" % k["hours_per_month"]) if k["hours_per_month"] is not None else ("a training job of %g ATU%s" % (j["atu"], (" (%s params x %s tokens)" % (j["params"], j["tokens"])) if j.get("params") else ""))
@@ -489,10 +491,10 @@ print()
 for o in d["offers"]:
     mark = "[ MEETS ]" if o["meets"] else "[  no   ]"
     total = ("$%.0f (%s/month)" % (o["total_usd"], "$%.0f" % o["per_month_usd"])) if o.get("total_usd") is not None else "-"
-    per = " · ".join(x for x in (("$%.2f/ATU" % o["usd_per_atu"]) if o.get("usd_per_atu") else "", ("$%.3f/AIU" % o["usd_per_aiu"]) if o.get("usd_per_aiu") else "") if x)
+    per = " · ".join(x for x in (("$%.2f/ATU" % o["usd_per_atu"]) if o.get("usd_per_atu") else "", ("$%.2f/AFTU" % o["usd_per_aftu"]) if o.get("usd_per_aftu") else "", ("$%.3f/AIU" % o["usd_per_aiu"]) if o.get("usd_per_aiu") else "") if x)
     print("  %s %-28s %-5s %-20s %-26s %s%s" % (mark, o["name"], o.get("backend") or "?", total, per, "" if o["budget_fit"] else "OUTSIDE THE BUDGET RULE ", "(%s)" % (o.get("time_text") or "%.0f h" % o["hours"]) if o.get("hours") is not None else ""))
     a = o["adds"]
-    print("            %s ATU/day · %s AIU/h · trains up to %s · runs up to %s · in %g days trains %s (%s-bound)" % (a["atu_per_day"] if a["atu_per_day"] is not None else "?", a["aiu_per_hour"] if a["aiu_per_hour"] is not None else "?", a["trains_up_to"], a["runs_up_to"], k["train_days"], a["optimal_model_in_train_days"] or "?", a["optimal_bound_by"] or "rate unknown"))
+    print("            %s ATU/day · %s AFTU/day · %s AIU/h · trains up to %s · fine-tunes up to %s · runs up to %s · in %g days trains %s (%s-bound)" % (a["atu_per_day"] if a["atu_per_day"] is not None else "?", a.get("aftu_per_day") if a.get("aftu_per_day") is not None else "?", a["aiu_per_hour"] if a["aiu_per_hour"] is not None else "?", a["trains_up_to"], a.get("finetunes_up_to", "?"), a["runs_up_to"], k["train_days"], a["optimal_model_in_train_days"] or "?", a["optimal_bound_by"] or "rate unknown"))
     print("            efficiency %s (%s)" % (a["efficiency"], a["basis"]))
     if o.get("why"):
         print("            " + o["why"].strip())
@@ -509,7 +511,7 @@ for o in d["offers"]:
         print("            (a figure on this offer is derived or remembered: confirm before buying)")
 print()
 print("  Cheapest that meets the need: %s; within the fixed-budget rule: %s" % (d["cheapest"] or "none", d["cheapest_within_budget_rule"] or "none"))
-print("  Cheapest per ATU (training): %s · per AIU (running): %s" % (d["cheapest_per_atu"] or "none", d["cheapest_per_aiu"] or "none"))
+print("  Cheapest per ATU (training): %s · per AFTU (fine-tuning): %s · per AIU (running): %s" % (d["cheapest_per_atu"] or "none", d.get("cheapest_per_aftu") or "none", d["cheapest_per_aiu"] or "none"))
 print("  " + d["basis"])
 ' ;;
     train-plan|plan)
