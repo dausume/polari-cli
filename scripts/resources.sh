@@ -69,6 +69,14 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                     cost  ${CYAN}--kwh-price USD${NC} (0.15: set yours)  ${CYAN}--usd-per-eur R${NC} (1.10)  ${CYAN}--resale-fraction F${NC} (0)
                                     speed ${CYAN}--stack tuned${NC} (best published) | ${CYAN}stock${NC} (untuned PyTorch)  ${CYAN}--headroom${NC} (0.7)  ${CYAN}--train-days${NC} (7)
 
+  ${CYAN}train-plan${NC} [<saved plan>]           PLAN TRAINING ONE MODEL on a chosen substrate, in AI units, with a buffer (1.2x the
+                                  bare minimum), the time, the cost, and whether it is feasible AT ALL (a model the
+                                  substrate cannot hold is infeasible at any time; past --practical-months impractical)
+                                    ${CYAN}--params P${NC} [${CYAN}--tokens T${NC} | ${CYAN}--tokens-per-param${NC} (20)]  ${CYAN}--on offer:<name>${NC} | ${CYAN}node:<name>${NC} | ${CYAN}isle${NC}
+                                    ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--practical-months${NC} (12)  ${CYAN}--save <name>${NC}
+                                  a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
+  ${CYAN}train-plans${NC}                     every saved plan, estimated
+
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
 USAGE
@@ -109,6 +117,28 @@ def node_line(n):
 '
 
 cmd="${1:-help}"; [ $# -gt 0 ] && shift
+PLAN_PRINT='
+def one(x):
+    if not x.get("ok"):
+        print("  " + x.get("error", "refused")); return
+    j, t, f, rt, sb = x["job"], x["time"], x["feasible"], x["rate"], x["substrate"]
+    mark = {"feasible": "FEASIBLE", "infeasible": "INFEASIBLE (at any time)", "impractical": "IMPRACTICAL", "over-limit": "OVER A LIMIT", "unknown": "UNKNOWN"}[f["verdict"]]
+    print("  Plan %s%s" % (x["plan"], (": " + x["model_name"]) if x.get("model_name") else ""))
+    print("    model     %s params x %s tokens (%g per param) = %g ATU bare, %g ATU with the %gx buffer; %g GB to train" % (j["params"], j["tokens"], j["tokens_per_param"], j["atu_bare"], j["atu_buffered"], j["buffer"], j["memory_to_train_gb"]))
+    print("    on        %s %s (%s, %s stack): %s ATU/day, trains up to %s; efficiency %s (%s)" % (sb["kind"], sb["name"], sb.get("backend") or "?", rt["stack"], rt["atu_per_day"] if rt["atu_per_day"] is not None else "?", rt["trains_up_to"], rt["efficiency"], rt["basis"]))
+    if t.get("buffered_text"):
+        print("    time      %s with the buffer (bare minimum %s)" % (t["buffered_text"], t["bare_text"]))
+    c = x.get("cost") or {}
+    if c.get("usd_buffered") is not None:
+        print("    cost      $%.0f with the buffer%s" % (c["usd_buffered"], ("  (" + c["note"] + ")") if c.get("note") else ""))
+    print("    verdict   %s: %s" % (mark, f["why"]))
+    if f.get("could_hold_it"):
+        print("              could hold it: %s" % ", ".join(f["could_hold_it"]))
+    for k2, v in (x.get("limits") or {}).items():
+        print("    %s  %s (compute-optimal, buffered; bound by %s)" % ({"largest_in_max_days": "in the deadline", "largest_in_max_usd": "for the money "}[k2], v["params"], v["bound_by"]))
+    for n in x.get("notes") or []:
+        print("    note      " + n)
+'
 case "$cmd" in help|-h|--help) usage; exit 0 ;; esac
 pol_api_flags "$@" || exit 2; set -- "${ARGS[@]+"${ARGS[@]}"}"
 
@@ -458,6 +488,49 @@ print()
 print("  Cheapest that meets the need: %s; within the fixed-budget rule: %s" % (d["cheapest"] or "none", d["cheapest_within_budget_rule"] or "none"))
 print("  Cheapest per ATU (training): %s · per AIU (running): %s" % (d["cheapest_per_atu"] or "none", d["cheapest_per_aiu"] or "none"))
 print("  " + d["basis"])
+' ;;
+    train-plan|plan)
+        params='{}'; sol=resources-run-training-plan; save=''
+        if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
+            params=$(python3 -c 'import json,sys; print(json.dumps({"plan": sys.argv[1]}))' "$1"); shift
+        fi
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-months|--kwh-price|--usd-per-eur|--model-name)
+                    [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
+                    params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
+                --on)
+                    [ -n "${2:-}" ] || { log_error "--on needs offer:<name> | node:<name> | isle"; exit 2; }
+                    params=$(python3 -c '
+import json,sys
+d=json.loads(sys.argv[1]); v=sys.argv[2]
+if v == "isle": d["substrate_kind"], d["substrate"] = "isle", ""
+elif ":" in v and v.split(":",1)[0] in ("offer","node"): d["substrate_kind"], d["substrate"] = v.split(":",1)
+else: sys.exit("--on takes offer:<name>, node:<name> or isle")
+print(json.dumps(d))' "$params" "$2") || exit 2; shift 2 ;;
+                --save)
+                    [ -n "${2:-}" ] || { log_error "--save needs a plan name"; exit 2; }
+                    save="$2"; shift 2 ;;
+                *) log_error "unknown: pol resources train-plan $1"; exit 2 ;;
+            esac
+        done
+        if [ -n "$save" ]; then
+            sol=resources-run-training-plan-record
+            params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d.pop("plan", None); d["name"]=sys.argv[2]; print(json.dumps(d))' "$params" "$save")
+        fi
+        solve "$sol" "$params"
+        show "$RESULT" "$PLAN_PRINT"'
+one(d)
+if d.get("saved"):
+    print("  saved as TrainingPlan %s" % d["saved"])
+' ;;
+    train-plans|plans)
+        [ $# -eq 0 ] || { log_error "pol resources train-plans takes no arguments"; exit 2; }
+        solve resources-run-training-plans '{}'
+        show "$RESULT" "$PLAN_PRINT"'
+for x in d.get("plans", []):
+    one(x); print()
+print("  %d plans" % d.get("count", 0))
 ' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
 esac
