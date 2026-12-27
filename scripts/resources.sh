@@ -62,9 +62,12 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   and its host when no box we have takes it), each with its source and day read
   ${CYAN}compare${NC}                         RENT OR BUY: every offer against a need, its cost over the horizon, what it adds
                                   (the model it runs, the one it trains), the budget rule, and buy-vs-rent break-evens
-                                    need  ${CYAN}--hours-per-month H${NC} | ${CYAN}--work-pflop W${NC}   ${CYAN}--months N${NC} (12)  ${CYAN}--need-memory-gb G${NC}
+                                  in AI units, the same on CPU, GPU or ASIC: ATU = 1e18 parameter-tokens trained
+                                  (1B params x 1B tokens), AIU = 1e15 parameter-tokens decoded at int4
+                                    need  ${CYAN}--hours-per-month H${NC} | ${CYAN}--train-params P${NC} [${CYAN}--train-tokens T${NC}] | ${CYAN}--atu A${NC} | ${CYAN}--work-pflop W${NC}
+                                          ${CYAN}--months N${NC} (12)  ${CYAN}--need-memory-gb G${NC}
                                     cost  ${CYAN}--kwh-price USD${NC} (0.15: set yours)  ${CYAN}--usd-per-eur R${NC} (1.10)  ${CYAN}--resale-fraction F${NC} (0)
-                                    adds  ${CYAN}--quant${NC}  ${CYAN}--min-tokens-per-s${NC}  ${CYAN}--train-days${NC}  ${CYAN}--mfu${NC} (0.4)
+                                    speed ${CYAN}--stack tuned${NC} (best published) | ${CYAN}stock${NC} (untuned PyTorch)  ${CYAN}--headroom${NC} (0.7)  ${CYAN}--train-days${NC} (7)
 
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
@@ -403,7 +406,7 @@ print("  %d offers" % d.get("count", 0))
         params='{}'
         while [ $# -gt 0 ]; do
             case "$1" in
-                --months|--hours-per-month|--work-pflop|--need-memory-gb|--kwh-price|--usd-per-eur|--resale-fraction|--mfu|--quant|--min-tokens-per-s|--train-days)
+                --months|--hours-per-month|--train-params|--train-tokens|--atu|--work-pflop|--need-memory-gb|--kwh-price|--usd-per-eur|--resale-fraction|--headroom|--stack|--train-days)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 *) log_error "unknown: pol resources compare $1"; exit 2 ;;
@@ -413,16 +416,26 @@ print("  %d offers" % d.get("count", 0))
         show "$RESULT" '
 if not d.get("ok"):
     print("  " + d.get("error", "refused")); raise SystemExit
-k = d["knobs"]
-need = ("%g GPU-hours a month" % k["hours_per_month"]) if k["hours_per_month"] is not None else ("a %g PFLOP job" % k["work_pflop"])
-print("  Need: %s for %g months%s · electricity $%g/kWh · EUR at %g USD" % (need, k["months"], (", %g GB of GPU memory" % k["need_memory_gb"]) if k["need_memory_gb"] else "", k["kwh_price"], k["usd_per_eur"]))
+k, u = d["knobs"], d["units"]
+print("  Units (%s): %s" % (u["version"], u["atu"]))
+print("  %s" % u["aiu"])
+j = d.get("job")
+need = ("%g busy hours a month" % k["hours_per_month"]) if k["hours_per_month"] is not None else ("a training job of %g ATU%s" % (j["atu"], (" (%s params x %s tokens)" % (j["params"], j["tokens"])) if j.get("params") else ""))
+print("  Need: %s over %g months%s · stack %s · electricity $%g/kWh · EUR at %g USD" % (need, k["months"], (", %g GB of GPU memory" % k["need_memory_gb"]) if k["need_memory_gb"] else "", k["stack"], k["kwh_price"], k["usd_per_eur"]))
+isle = d.get("isle_now")
+if isle:
+    print("  The isle now: %s ATU/day, %s AIU/hour in all" % (isle["atu_per_day_all"], isle["aiu_per_hour_all"]))
+    for x in isle["devices"]:
+        print("    %-14s %s ATU/day · %s AIU/h · trains up to %s · runs up to %s%s" % (x["node"], x["atu_per_day"], x["aiu_per_hour"], x["trains_up_to"], x["runs_up_to"], " (busy)" if x["busy"] else ""))
 print()
 for o in d["offers"]:
     mark = "[ MEETS ]" if o["meets"] else "[  no   ]"
     total = ("$%.0f (%s/month)" % (o["total_usd"], "$%.0f" % o["per_month_usd"])) if o.get("total_usd") is not None else "-"
-    print("  %s %-28s %-22s %s%s" % (mark, o["name"], total, "" if o["budget_fit"] else "OUTSIDE THE BUDGET RULE ", "(%.1f h)" % o["hours"] if o.get("hours") is not None else ""))
+    per = " · ".join(x for x in (("$%.2f/ATU" % o["usd_per_atu"]) if o.get("usd_per_atu") else "", ("$%.3f/AIU" % o["usd_per_aiu"]) if o.get("usd_per_aiu") else "") if x)
+    print("  %s %-28s %-5s %-20s %-26s %s%s" % (mark, o["name"], o.get("backend") or "?", total, per, "" if o["budget_fit"] else "OUTSIDE THE BUDGET RULE ", "(%.0f h)" % o["hours"] if o.get("hours") is not None else ""))
     a = o["adds"]
-    print("            adds: runs %s alone%s · trains %s in %g days" % (a["runs_params_text"] or "?", (" at %.0f tok/s" % a["runs_tokens_per_s"]) if a["runs_tokens_per_s"] else "", a["trains_params_text"] or "? (no TFLOP/s stated)", k["train_days"]))
+    print("            %s ATU/day · %s AIU/h · trains up to %s · runs up to %s · in %g days trains %s (%s-bound)" % (a["atu_per_day"] if a["atu_per_day"] is not None else "?", a["aiu_per_hour"] if a["aiu_per_hour"] is not None else "?", a["trains_up_to"], a["runs_up_to"], k["train_days"], a["optimal_model_in_train_days"] or "?", a["optimal_bound_by"] or "rate unknown"))
+    print("            efficiency %s (%s)" % (a["efficiency"], a["basis"]))
     if o.get("why"):
         print("            " + o["why"].strip())
     for b in o.get("break_even", []):
@@ -438,6 +451,7 @@ for o in d["offers"]:
         print("            (a figure on this offer is derived or remembered: confirm before buying)")
 print()
 print("  Cheapest that meets the need: %s; within the fixed-budget rule: %s" % (d["cheapest"] or "none", d["cheapest_within_budget_rule"] or "none"))
+print("  Cheapest per ATU (training): %s · per AIU (running): %s" % (d["cheapest_per_atu"] or "none", d["cheapest_per_aiu"] or "none"))
 print("  " + d["basis"])
 ' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
