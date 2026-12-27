@@ -70,11 +70,13 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                     speed ${CYAN}--stack tuned${NC} (best published) | ${CYAN}stock${NC} (untuned PyTorch)  ${CYAN}--headroom${NC} (0.7)  ${CYAN}--train-days${NC} (7)
 
   ${CYAN}train-plan${NC} [<saved plan>]           PLAN TRAINING ONE MODEL on a chosen substrate, in AI units, with a buffer (1.2x the
-                                  bare minimum), the time and the cost; TRAIN and RUN judged apart, each on two axes:
+                                  bare minimum), the time and the cost; TRAIN, RUN and FINE-TUNE judged apart, each on two axes:
                                   FEASIBLE (at all, given any time: can it hold the model) and PRACTICAL (within
                                   --practical-days of continuous running and the limits; running: fast enough)
                                     ${CYAN}--params P${NC} [${CYAN}--tokens T${NC} | ${CYAN}--tokens-per-param${NC} (20)]  ${CYAN}--on offer:<name>${NC} | ${CYAN}node:<name>${NC} | ${CYAN}isle${NC}
                                     ${CYAN}--run-on${NC} (default: --on)  ${CYAN}--min-tokens-per-s${NC} (5)  ${CYAN}--practical-days${NC} (14)
+                                  and a third verdict, FINE-TUNE: QLoRA of a pretrained model that size on the --on
+                                  substrate  ${CYAN}--finetune-tokens${NC} (100M)
                                     ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--save <name>${NC}
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
@@ -146,6 +148,15 @@ def one(x):
         on = ru.get("on") or {}
         print("    RUN       %s · %s  on %s %s (at least %g tokens/s)" % (FE.get(ru["verdict"], ru["verdict"]), PR.get(ru.get("practical", "n/a"), "-"), on.get("kind", "?"), on.get("name", "?"), ru.get("min_tokens_per_s") or 0))
         print("              " + ru["why"])
+    ft = x.get("finetune") or {}
+    if ft:
+        ff, fp = ft["feasible"], ft["practical"]
+        print("    FINE-TUNE %s · %s  (%s: a pretrained %s on %s tokens = %g ATU buffered; %g GB; %s%s)" % (FE.get(ff["verdict"], ff["verdict"]), PR.get(fp["verdict"], "-"), ft["method"], ft["base_params"], ft["tokens"], ft["atu_buffered"], ft["memory_gb"], ft["time"]["buffered_text"] or "time unknown", (", $%.0f" % ft["cost"]["usd_buffered"]) if (ft.get("cost") or {}).get("usd_buffered") is not None else ""))
+        print("              feasible? %s" % ff["why"])
+        if ff.get("could_hold_it"):
+            print("              could hold it: %s" % ", ".join(ff["could_hold_it"]))
+        if fp["verdict"] != "n/a":
+            print("              practical? %s" % fp["why"])
     for k2, v in (x.get("limits") or {}).items():
         print("    %s  %s (compute-optimal, buffered; bound by %s)" % ({"largest_in_max_days": "in the deadline", "largest_in_max_usd": "for the money "}[k2], v["params"], v["bound_by"]))
     for n in x.get("notes") or []:
@@ -508,7 +519,7 @@ print("  " + d["basis"])
         fi
         while [ $# -gt 0 ]; do
             case "$1" in
-                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--kwh-price|--usd-per-eur|--model-name)
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 --on|--run-on)
