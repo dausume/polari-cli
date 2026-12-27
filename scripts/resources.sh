@@ -70,10 +70,12 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                     speed ${CYAN}--stack tuned${NC} (best published) | ${CYAN}stock${NC} (untuned PyTorch)  ${CYAN}--headroom${NC} (0.7)  ${CYAN}--train-days${NC} (7)
 
   ${CYAN}train-plan${NC} [<saved plan>]           PLAN TRAINING ONE MODEL on a chosen substrate, in AI units, with a buffer (1.2x the
-                                  bare minimum), the time, the cost, and whether it is feasible AT ALL (a model the
-                                  substrate cannot hold is infeasible at any time; past --practical-months impractical)
+                                  bare minimum), the time and the cost; TRAIN and RUN judged apart, each on two axes:
+                                  FEASIBLE (at all, given any time: can it hold the model) and PRACTICAL (within
+                                  --practical-days of continuous running and the limits; running: fast enough)
                                     ${CYAN}--params P${NC} [${CYAN}--tokens T${NC} | ${CYAN}--tokens-per-param${NC} (20)]  ${CYAN}--on offer:<name>${NC} | ${CYAN}node:<name>${NC} | ${CYAN}isle${NC}
-                                    ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--practical-months${NC} (12)  ${CYAN}--save <name>${NC}
+                                    ${CYAN}--run-on${NC} (default: --on)  ${CYAN}--min-tokens-per-s${NC} (5)  ${CYAN}--practical-days${NC} (14)
+                                    ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--save <name>${NC}
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
 
@@ -122,7 +124,7 @@ def one(x):
     if not x.get("ok"):
         print("  " + x.get("error", "refused")); return
     j, t, f, rt, sb = x["job"], x["time"], x["feasible"], x["rate"], x["substrate"]
-    mark = {"feasible": "FEASIBLE", "infeasible": "INFEASIBLE (at any time)", "impractical": "IMPRACTICAL", "over-limit": "OVER A LIMIT", "unknown": "UNKNOWN"}[f["verdict"]]
+    pr = x.get("practical") or {}
     print("  Plan %s%s" % (x["plan"], (": " + x["model_name"]) if x.get("model_name") else ""))
     print("    model     %s params x %s tokens (%g per param) = %g ATU bare, %g ATU with the %gx buffer; %g GB to train" % (j["params"], j["tokens"], j["tokens_per_param"], j["atu_bare"], j["atu_buffered"], j["buffer"], j["memory_to_train_gb"]))
     print("    on        %s %s (%s, %s stack): %s ATU/day, trains up to %s; efficiency %s (%s)" % (sb["kind"], sb["name"], sb.get("backend") or "?", rt["stack"], rt["atu_per_day"] if rt["atu_per_day"] is not None else "?", rt["trains_up_to"], rt["efficiency"], rt["basis"]))
@@ -131,9 +133,19 @@ def one(x):
     c = x.get("cost") or {}
     if c.get("usd_buffered") is not None:
         print("    cost      $%.0f with the buffer%s" % (c["usd_buffered"], ("  (" + c["note"] + ")") if c.get("note") else ""))
-    print("    verdict   %s: %s" % (mark, f["why"]))
+    FE = {"feasible": "FEASIBLE", "infeasible": "INFEASIBLE (at any time)", "unknown": "UNKNOWN"}
+    PR = {"practical": "PRACTICAL", "impractical": "IMPRACTICAL", "over-limit": "OVER A LIMIT", "n/a": "-"}
+    print("    TRAIN     %s · %s" % (FE[f["verdict"]], PR[pr.get("verdict", "n/a")]))
+    print("              feasible? %s" % f["why"])
     if f.get("could_hold_it"):
         print("              could hold it: %s" % ", ".join(f["could_hold_it"]))
+    if pr.get("verdict", "n/a") != "n/a":
+        print("              practical? %s" % pr["why"])
+    ru = x.get("running") or {}
+    if ru:
+        on = ru.get("on") or {}
+        print("    RUN       %s · %s  on %s %s (at least %g tokens/s)" % (FE.get(ru["verdict"], ru["verdict"]), PR.get(ru.get("practical", "n/a"), "-"), on.get("kind", "?"), on.get("name", "?"), ru.get("min_tokens_per_s") or 0))
+        print("              " + ru["why"])
     for k2, v in (x.get("limits") or {}).items():
         print("    %s  %s (compute-optimal, buffered; bound by %s)" % ({"largest_in_max_days": "in the deadline", "largest_in_max_usd": "for the money "}[k2], v["params"], v["bound_by"]))
     for n in x.get("notes") or []:
@@ -496,18 +508,18 @@ print("  " + d["basis"])
         fi
         while [ $# -gt 0 ]; do
             case "$1" in
-                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-months|--kwh-price|--usd-per-eur|--model-name)
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--kwh-price|--usd-per-eur|--model-name)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
-                --on)
-                    [ -n "${2:-}" ] || { log_error "--on needs offer:<name> | node:<name> | isle"; exit 2; }
+                --on|--run-on)
+                    [ -n "${2:-}" ] || { log_error "$1 needs offer:<name> | node:<name> | isle"; exit 2; }
                     params=$(python3 -c '
 import json,sys
-d=json.loads(sys.argv[1]); v=sys.argv[2]
-if v == "isle": d["substrate_kind"], d["substrate"] = "isle", ""
-elif ":" in v and v.split(":",1)[0] in ("offer","node"): d["substrate_kind"], d["substrate"] = v.split(":",1)
-else: sys.exit("--on takes offer:<name>, node:<name> or isle")
-print(json.dumps(d))' "$params" "$2") || exit 2; shift 2 ;;
+d=json.loads(sys.argv[1]); v=sys.argv[2]; pre = "run_" if sys.argv[3] == "--run-on" else ""
+if v == "isle": d[pre+"substrate_kind"], d[pre+"substrate"] = "isle", ""
+elif ":" in v and v.split(":",1)[0] in ("offer","node"): d[pre+"substrate_kind"], d[pre+"substrate"] = v.split(":",1)
+else: sys.exit("%s takes offer:<name>, node:<name> or isle" % sys.argv[3])
+print(json.dumps(d))' "$params" "$2" "$1") || exit 2; shift 2 ;;
                 --save)
                     [ -n "${2:-}" ] || { log_error "--save needs a plan name"; exit 2; }
                     save="$2"; shift 2 ;;
