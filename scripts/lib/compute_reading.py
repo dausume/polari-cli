@@ -3,13 +3,15 @@
 
 args    --table FILE    the PyTorch backend rules (polari-torch-tools/backends.json), for the GPUs' verdicts
         --root DIR      read /proc and /sys under DIR (the selftest's fake device)
-        --no-bench      do not measure the CPU (cpu_gflops 0, and the reading says why)
+        --no-bench      do not measure the CPU or memory (cpu_gflops / mem_gbps 0, and the reading says why)
         --no-programs   start no program (nvidia-smi, docker) when reading the GPUs
 stdout  the reading resources-compute-record accepts: {cpu_model, cpu_cores, cpu_flags, cpu_gflops, cpu_gflops_how,
-        load_avg, ram_total_mb, ram_available_mb, nic_mbps, accelerators, torch_backend}
+        mem_gbps, load_avg, ram_total_mb, ram_available_mb, nic_mbps, accelerators, torch_backend}
 
 The CPU is MEASURED, not looked up: the best of three fp32 2048x2048 matrix products through numpy (its BLAS uses
-every core), at the lowest CPU priority, a few seconds in all. A device that is busy measures what is free then; the
+every core), at the lowest CPU priority, a few seconds in all. Memory bandwidth is MEASURED too (best of five copies
+of a 256 MB array, read + write bytes / time): running a model is bound by it, not by FLOP/s. One numpy copy is one
+thread, so it is a floor of what the memory gives. A device that is busy measures what is free then; the
 load average goes with the reading so the backend can say so. No numpy here: not measured, and the reading says so.
 Nothing is installed or written.
 """
@@ -98,6 +100,23 @@ def bench():
         np.__version__, (' ' + blas) if blas else '', BENCH_N, BENCH_N, BENCH_REPS)
 
 
+def mem_bench():
+    try:
+        import numpy as np
+    except ImportError:
+        return 0.0
+    import time
+    a = np.ones(64 * 1024 * 1024, dtype=np.float32)
+    b = np.empty_like(a)
+    b[:] = a
+    best = 0.0
+    for _ in range(5):
+        t = time.perf_counter()
+        b[:] = a
+        best = max(best, 2.0 * a.nbytes / (time.perf_counter() - t) / 1e9)
+    return round(best, 1)
+
+
 def accelerators(table, root, programs):
     sys.path.insert(0, HERE)
     import accelerator_reading as ar
@@ -112,7 +131,7 @@ def accelerators(table, root, programs):
         best = next((b for b in mine if verdicts[b] == 'ready'), next((b for b in mine if verdicts[b] == 'host-setup'), ''))
         out.append({'pci': g['pci'], 'vendor': g['vendor'], 'deviceId': g['deviceId'], 'name': g.get('name', g.get('family', '')),
                     'memoryMb': g.get('memoryMb', 0), 'backend': best, 'verdict': verdicts[best] if best else 'unsupported',
-                    'tflops': None})
+                    'tflops': None, 'gbps': None})
     return out, next(b for b in rules['order'] if verdicts[b] == 'ready')
 
 
@@ -130,9 +149,10 @@ def main(argv=None):
     total, avail = memory(a.root)
     ld = load(a.root)                                          # before the benchmark adds to it
     gflops, how = (0.0, 'not measured (--no-bench)') if a.no_bench else bench()
+    gbps = 0.0 if a.no_bench else mem_bench()
     accs, backend = accelerators(a.table, a.root, not a.no_programs)
     print(json.dumps({'cpu_model': model, 'cpu_cores': cores, 'cpu_flags': flags, 'cpu_gflops': gflops,
-                      'cpu_gflops_how': how, 'load_avg': ld, 'ram_total_mb': total, 'ram_available_mb': avail,
+                      'cpu_gflops_how': how, 'mem_gbps': gbps, 'load_avg': ld, 'ram_total_mb': total, 'ram_available_mb': avail,
                       'nic_mbps': nic_mbps(a.root), 'accelerators': accs, 'torch_backend': backend}, indent=1))
     return 0
 

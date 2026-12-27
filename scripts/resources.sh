@@ -50,10 +50,12 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   seconds), memory, network link, GPUs and their PyTorch backend  (${CYAN}--no-bench${NC})
   ${CYAN}compute --record <node>${NC}         the same, and WRITES it as the node's NodeComputeReading row (one per device)
   ${CYAN}compute --recorded [<node>]${NC}     the rows as they stand
-  ${CYAN}ai-capacity${NC}                     from the rows: the CORE AI MAXIMUM (what one computer trains alone) and the
-                                  CLUSTER EQUIVALENT (replicated and sharded): different capabilities, never one sum
-                                    ${CYAN}--days N${NC} (7)  ${CYAN}--mfu F${NC} (0.5)  ${CYAN}--headroom F${NC} (0.7)  ${CYAN}--sync-every N${NC} (1; >1 = local SGD)
-                                    ${CYAN}--step-tokens N${NC} (32768)  ${CYAN}--link-efficiency F${NC} (0.9)
+  ${CYAN}ai-capacity${NC}                     from the rows, for TRAINING and for RUNNING a model separately: the CORE AI
+                                  MAXIMUM (one computer alone) and the CLUSTER EQUIVALENT (train: replicated, sharded;
+                                  run: replicas, pipeline, tensor parallel). Different capabilities, never one sum
+                                    train ${CYAN}--days N${NC} (7)  ${CYAN}--mfu F${NC} (0.5)  ${CYAN}--sync-every N${NC} (1; >1 = local SGD)  ${CYAN}--step-tokens N${NC}
+                                    run   ${CYAN}--quant bf16|int8|int4${NC} (int4)  ${CYAN}--min-tokens-per-s F${NC} (5)  ${CYAN}--prompt-tokens N${NC} (1000)
+                                    both  ${CYAN}--headroom F${NC} (0.7)  ${CYAN}--link-efficiency F${NC} (0.9)  ${CYAN}--hop-latency-ms F${NC} (0.5)
                                   all through solutions: resources-run-compute-record | -list | resources-run-ai-capacity
 
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
@@ -286,7 +288,7 @@ print("    run:   docker run --rm -p 9820:9820 %s%s" % ((" ".join(r["run"]) + " 
             solve resources-run-compute-list "$(python3 -c 'import json,sys; print(json.dumps({"node": sys.argv[1]}))' "$rnode")"
             show "$RESULT" '
 for r in d.get("rows", []):
-    print("  %-12s %6.1f GFLOP/s  %6d MB free  %5d Mbit/s  torch %-6s%s  (%s)" % (r["node_name"], r["cpu_gflops"], r["ram_available_mb"], r["nic_mbps"], r["torch_backend"], "  BUSY" if r["busy"] else "", (r["observed_at"] or "")[:16]))
+    print("  %-12s %6.1f GFLOP/s %5.1f GB/s  %6d MB free  %5d Mbit/s  torch %-6s%s  (%s)" % (r["node_name"], r["cpu_gflops"], r.get("mem_gbps") or 0, r["ram_available_mb"], r["nic_mbps"], r["torch_backend"], "  BUSY" if r["busy"] else "", (r["observed_at"] or "")[:16]))
 if not d.get("rows"):
     print("  no reading yet (pol resources compute --record <node>, run on that device)")
 '
@@ -302,6 +304,7 @@ if not d.get("rows"):
 import os
 print("  CPU   %s, %d cores (%s)" % (d["cpu_model"], d["cpu_cores"], d["cpu_flags"] or "no AVX2"))
 print("        %.1f GFLOP/s fp32: %s" % (d["cpu_gflops"], d["cpu_gflops_how"]))
+print("        %.1f GB/s memory bandwidth (one-thread copy, a floor; running a model is bound by it)" % d.get("mem_gbps", 0))
 busy = d["load_avg"] > d["cpu_cores"] / 2.0
 print("        load %.2f%s" % (d["load_avg"], "  BUSY: this is what was free, measure again when idle" if busy else ""))
 print("  RAM   %d MB available of %d" % (d["ram_available_mb"], d["ram_total_mb"]))
@@ -316,7 +319,7 @@ if os.environ.get("RECORDED"):
         params='{}'
         while [ $# -gt 0 ]; do
             case "$1" in
-                --days|--mfu|--headroom|--sync-every|--step-tokens|--link-efficiency)
+                --days|--mfu|--headroom|--sync-every|--step-tokens|--link-efficiency|--quant|--min-tokens-per-s|--prompt-tokens|--hop-latency-ms)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 *) log_error "unknown: pol resources ai-capacity $1"; exit 2 ;;
@@ -326,30 +329,54 @@ if os.environ.get("RECORDED"):
         show "$RESULT" '
 if not d.get("ok"):
     print("  " + d.get("error", "refused")); raise SystemExit
-k = d["knobs"]; c = d["core_ai_maximum"]; cl = d["cluster_equivalent"]
-print("  Budget %g days · mfu %g · memory headroom %g · %d devices read" % (k["days"], k["mfu"], k["headroom"], d["devices"]))
-print()
-print("  CORE AI MAXIMUM (one computer alone): %s" % c["node"])
-print("    trains %s params compute-optimally (bound by %s), on %s at %.1f effective GFLOP/s" % (c["train_params_text"], c["bound_by"], c["target"], c["effective_gflops"]))
+k = d["knobs"]
 size = lambda v: ("%.3gM" % (v / 1e6)) if v < 1e9 else ("%.3gB" % (v / 1e9))
-print("    memory alone would hold: train %s · QLoRA fine-tune %s · run bf16 %s · run 4-bit %s" % tuple(
-    size(v) for v in (c["train_params_memory"], c["finetune_qlora_params"], c["inference_bf16_params"], c["inference_int4_params"])))
-for n in c["notes"]:
-    print("    note: " + n)
+print("  %d devices read. Training and running a model are different capabilities, each alone and clustered." % d["devices"])
+t = d["training"]; c = t["core_ai_maximum"]; cl = t["cluster_equivalent"]
 print()
-print("  CLUSTER EQUIVALENT (the devices together): %s params, %sx the core (%s)" % (cl["train_params_text"], cl["gain_over_core"], cl["best"]))
+print("  TRAINING  (budget %g days · mfu %g · memory headroom %g)" % (k["days"], k["mfu"], k["headroom"]))
+print("    core AI maximum, %s alone: %s params compute-optimally (bound by %s), %s at %.1f effective GFLOP/s" % (c["node"], c["train_params_text"], c["bound_by"], c["target"], c["effective_gflops"]))
+print("      memory alone would hold %s to train, %s to fine-tune with QLoRA" % (size(c["train_params_memory"]), size(c["finetune_qlora_params"])))
+print("    cluster equivalent: %s params, %sx the core (%s)" % (cl["train_params_text"], cl["gain_over_core"], cl["best"]))
 for key in ("replicated", "sharded"):
     s = cl[key]
     if not s.get("possible"):
-        print("    %-26s not possible: %s" % (key, s.get("why", ""))); continue
-    print("    %-26s trains %s with %s; %.0f%% efficient (step %.2fs compute + %.2fs network); = %sx the best single device" % (
+        print("      %-24s not possible: %s" % (key, s.get("why", ""))); continue
+    print("      %-24s %s with %s; %.0f%% efficient (step %.2fs compute + %.2fs network); %sx the best device" % (
         s["strategy"], s["train_params_text"], ", ".join(s.get("members", [])), 100 * s.get("efficiency", 0), s.get("step_compute_s", 0), s.get("step_comm_s", 0), s.get("equivalent_of_best_single")))
-    print("    %-26s largest that fits at all: %s (%s), %.0f%% efficient, %s days to train compute-optimally" % (
-        "", s["largest_that_fits_text"], ", ".join(s["largest_that_fits_members"]), 100 * s["largest_that_fits_efficiency"], s["largest_that_fits_days"]))
+    print("      %-24s largest that fits: %s (%s), %s days to train it" % ("", s["largest_that_fits_text"], ", ".join(s["largest_that_fits_members"]), s["largest_that_fits_days"]))
+r = d["inference"]; c = r["core_ai_maximum"]; cl = r["cluster_equivalent"]
+print()
+print("  RUNNING A MODEL  (%s · at least %g tokens/s · %d-token prompts)" % (k["quant"], k["min_tokens_per_s"], k["prompt_tokens"]))
+print("    core AI maximum, %s alone: %s params at %.1f tokens/s (bound by %s, %.1f GB/s), first token after %ss" % (
+    c["node"], c["run_params_text"], c["tokens_per_s_at_that_size"], c["bound_by"], c["bandwidth_gbps"], c["first_token_s"]))
+print("      fits in memory: " + " · ".join("%s %s (%.1f tok/s)" % (q, v["fits_text"], v["tokens_per_s_at_fit"]) for q, v in c["per_quant"].items()))
+print("    cluster equivalent: the largest model is %s (%s); the most throughput is %s" % (cl["largest_model"], cl["largest_model_params_text"], cl["most_throughput"]))
+s = cl["replicas"]
+if s.get("possible"):
+    print("      replicas                 %s on %s: %.1f tokens/s in all, %d streams at the floor; %sx the best device" % (s["run_params_text"], ", ".join(s["members"]), s["total_tokens_per_s"], s["streams_at_min_speed"], s["equivalent_of_best_single"]))
+else:
+    print("      replicas                 not possible: " + s.get("why", ""))
+s = cl["pipeline"]
+if s.get("possible"):
+    print("      pipeline                 " + (("%s over %s at %.1f tokens/s (%sx the core)" % (s["run_params_text"], ", ".join(s["stages"]), s["tokens_per_s"], s["gain_over_core"])) if s.get("run_params") else s.get("why", "")))
+    if s.get("largest_that_fits_params"):
+        print("                               largest that fits: %s over %s, at %.1f tokens/s" % (s["largest_that_fits_text"], ", ".join(s["largest_that_fits_stages"]), s["largest_that_fits_tokens_per_s"]))
+else:
+    print("      pipeline                 not possible: " + s.get("why", ""))
+s = cl["tensor_parallel"]
+if s.get("possible"):
+    print("      tensor parallel          %s; at the core size %.1f tokens/s (weights %.3fs + network %.3fs per token)%s" % (
+        ("%s at %.1f tokens/s" % (s["run_params_text"], s["tokens_per_s"])) if s.get("run_params") else s.get("why", ""),
+        s["at_core_size_tokens_per_s"] or 0, s["at_core_size_weights_s"], s["at_core_size_network_s"], "" if s["recommended"] else "  NOT RECOMMENDED: the network costs more than the weights"))
+else:
+    print("      tensor parallel          not possible: " + s.get("why", ""))
 print()
 print("  per device:")
-for s in d["per_device"]:
-    print("    %-12s %-8s %8.1f GFLOP/s  trains %-7s (%s)%s" % (s["node"], s["target"], s["effective_gflops"], s["train_params_text"], s["bound_by"], "  [" + "; ".join(s["notes"]) + "]" if s["notes"] else ""))
+runs = {x["node"]: x for x in r["per_device"]}
+for x in t["per_device"]:
+    y = runs.get(x["node"], {})
+    print("    %-12s %-6s %7.1f GFLOP/s %5.1f GB/s   trains %-7s runs %-7s%s" % (x["node"], x["target"], x["effective_gflops"], y.get("bandwidth_gbps", 0), x["train_params_text"], y.get("run_params_text", "?"), "  [" + "; ".join(x["notes"]) + "]" if x["notes"] else ""))
 print("  " + d["basis"])
 ' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
