@@ -58,6 +58,14 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                     both  ${CYAN}--headroom F${NC} (0.7)  ${CYAN}--link-efficiency F${NC} (0.9)  ${CYAN}--hop-latency-ms F${NC} (0.5)
                                   all through solutions: resources-run-compute-record | -list | resources-run-ai-capacity
 
+  ${CYAN}offers${NC}                          ways to get more compute: rentals (hourly prepaid, monthly) and purchases (a card,
+                                  and its host when no box we have takes it), each with its source and day read
+  ${CYAN}compare${NC}                         RENT OR BUY: every offer against a need, its cost over the horizon, what it adds
+                                  (the model it runs, the one it trains), the budget rule, and buy-vs-rent break-evens
+                                    need  ${CYAN}--hours-per-month H${NC} | ${CYAN}--work-pflop W${NC}   ${CYAN}--months N${NC} (12)  ${CYAN}--need-memory-gb G${NC}
+                                    cost  ${CYAN}--kwh-price USD${NC} (0.15: set yours)  ${CYAN}--usd-per-eur R${NC} (1.10)  ${CYAN}--resale-fraction F${NC} (0)
+                                    adds  ${CYAN}--quant${NC}  ${CYAN}--min-tokens-per-s${NC}  ${CYAN}--train-days${NC}  ${CYAN}--mfu${NC} (0.4)
+
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
 USAGE
@@ -377,6 +385,59 @@ runs = {x["node"]: x for x in r["per_device"]}
 for x in t["per_device"]:
     y = runs.get(x["node"], {})
     print("    %-12s %-6s %7.1f GFLOP/s %5.1f GB/s   trains %-7s runs %-7s%s" % (x["node"], x["target"], x["effective_gflops"], y.get("bandwidth_gbps", 0), x["train_params_text"], y.get("run_params_text", "?"), "  [" + "; ".join(x["notes"]) + "]" if x["notes"] else ""))
+print("  " + d["basis"])
+' ;;
+    offers)
+        [ $# -eq 0 ] || { log_error "pol resources offers takes no arguments (add or change an offer as a ComputeOffer row)"; exit 2; }
+        solve resources-run-compute-offers '{}'
+        show "$RESULT" '
+for o in d.get("offers", []):
+    spec = " · ".join(x for x in ("%s GB" % o["memory_gb"] if o.get("memory_gb") else "", "%s GB/s" % o["mem_gbps"] if o.get("mem_gbps") else "", "%s TFLOP/s" % o["tflops_bf16"] if o.get("tflops_bf16") else "no TFLOP/s stated", "%s W" % o["power_w"] if o.get("power_w") else "") if x)
+    unit = {"rent_hourly": "/GPU-hour" + (" prepaid" if o.get("prepaid") else " METERED"), "rent_monthly": "/month" + (" + %s setup" % o["setup_fee"] if o.get("setup_fee") else ""), "buy": "" + (" + a host (%s)" % (o.get("host_note") or "unpriced") if o.get("needs_host") else "") + ("  [fits a small-form-factor box]" if o.get("fits_sff") else "")}.get(o["kind"], "")
+    print("  %-28s %-12s %s %s%s  %s" % (o["name"], o["kind"], o["currency"], o["price"], unit, o.get("gpu_name") or ""))
+    print("  %-28s %s" % ("", spec))
+    print("  %-28s read %s from %s%s" % ("", o.get("read_on"), o.get("source"), "" if o.get("verified") else "  (NOT VERIFIED: derived or remembered)"))
+print("  %d offers" % d.get("count", 0))
+' ;;
+    compare)
+        params='{}'
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --months|--hours-per-month|--work-pflop|--need-memory-gb|--kwh-price|--usd-per-eur|--resale-fraction|--mfu|--quant|--min-tokens-per-s|--train-days)
+                    [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
+                    params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
+                *) log_error "unknown: pol resources compare $1"; exit 2 ;;
+            esac
+        done
+        solve resources-run-compute-compare "$params"
+        show "$RESULT" '
+if not d.get("ok"):
+    print("  " + d.get("error", "refused")); raise SystemExit
+k = d["knobs"]
+need = ("%g GPU-hours a month" % k["hours_per_month"]) if k["hours_per_month"] is not None else ("a %g PFLOP job" % k["work_pflop"])
+print("  Need: %s for %g months%s · electricity $%g/kWh · EUR at %g USD" % (need, k["months"], (", %g GB of GPU memory" % k["need_memory_gb"]) if k["need_memory_gb"] else "", k["kwh_price"], k["usd_per_eur"]))
+print()
+for o in d["offers"]:
+    mark = "[ MEETS ]" if o["meets"] else "[  no   ]"
+    total = ("$%.0f (%s/month)" % (o["total_usd"], "$%.0f" % o["per_month_usd"])) if o.get("total_usd") is not None else "-"
+    print("  %s %-28s %-22s %s%s" % (mark, o["name"], total, "" if o["budget_fit"] else "OUTSIDE THE BUDGET RULE ", "(%.1f h)" % o["hours"] if o.get("hours") is not None else ""))
+    a = o["adds"]
+    print("            adds: runs %s alone%s · trains %s in %g days" % (a["runs_params_text"] or "?", (" at %.0f tok/s" % a["runs_tokens_per_s"]) if a["runs_tokens_per_s"] else "", a["trains_params_text"] or "? (no TFLOP/s stated)", k["train_days"]))
+    if o.get("why"):
+        print("            " + o["why"].strip())
+    for b in o.get("break_even", []):
+        if b.get("buy_pays_off_at_hours_per_month") is not None:
+            print("            buying beats %s above %.0f h/month%s" % (b["against"], b["buy_pays_off_at_hours_per_month"], (" (" + b["note"] + ")") if b["note"] else ""))
+        elif b.get("buy_pays_off_after_months") is not None:
+            print("            buying beats %s after %.1f months" % (b["against"], b["buy_pays_off_after_months"]))
+        elif b.get("buy_pays_off_after_jobs") is not None:
+            print("            buying beats %s after %.0f such jobs" % (b["against"], b["buy_pays_off_after_jobs"]))
+        else:
+            print("            vs %s: %s" % (b["against"], b["note"]))
+    if not o["verified"]:
+        print("            (a figure on this offer is derived or remembered: confirm before buying)")
+print()
+print("  Cheapest that meets the need: %s; within the fixed-budget rule: %s" % (d["cheapest"] or "none", d["cheapest_within_budget_rule"] or "none"))
 print("  " + d["basis"])
 ' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
