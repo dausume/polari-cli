@@ -41,6 +41,11 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
   ${CYAN}tools --recorded [<node>]${NC}       the rows as they stand (nothing is looked for)
                                   all three run a solution: POST /executeSolutionStepped  resources-run-tools-wanted | -record | -list
 
+  ${CYAN}accelerators${NC}                    which PyTorch backend THIS device can run (cu130 | cu126 | rocm | xpu | cpu): its GPUs,
+                                  a verdict per backend (ready / host setup missing / unsupported, with why), and the
+                                  torch-engines image to build and the docker run flags for it. Local, read-only;
+                                  rules: polari-torch-tools/backends.json  (${CYAN}--table F${NC}  ${CYAN}--no-programs${NC})
+
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
 USAGE
@@ -222,6 +227,38 @@ for c in json.loads(os.environ["WANTED"]).get("conflicts", []):
     print("  NOT looked for: %s is named with different programs (%s)" % (c["tool"], ", ".join(c["probes"])))
 if os.environ.get("RECORDED"):
     print("  [ OK ] recorded as NodeInstalledTool rows for the node " + os.environ["RECORDED"])
+' ;;
+    accelerators|gpus)
+        table="${POLARI_TORCH_BACKENDS:-$SCRIPT_DIR/../../polari-rf-node/polari-torch-tools/backends.json}"; acc=()
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --table) [ -n "${2:-}" ] || { log_error "--table needs a file"; exit 2; }; table=$2; shift 2 ;;
+                --root) [ -n "${2:-}" ] || { log_error "--root needs a directory"; exit 2; }; acc+=(--root "$2"); shift 2 ;;
+                --no-programs) acc+=(--no-programs); shift ;;
+                *) log_error "unknown: pol resources accelerators $1"; exit 2 ;;
+            esac
+        done
+        [ -f "$table" ] || { log_error "no backend table at $table (polari-torch-tools/backends.json; --table or POLARI_TORCH_BACKENDS)"; exit 2; }
+        READING=$(python3 "$SCRIPT_DIR/lib/accelerator_reading.py" --table "$table" "${acc[@]+"${acc[@]}"}") || exit 2
+        if [ "$JSON" = 1 ]; then printf '%s\n' "$READING"; exit 0; fi
+        printf '%s' "$READING" | pretty '
+gpus = d["gpus"]
+print("  GPUs: " + ("none" if not gpus else ""))
+for g in gpus:
+    extra = ", ".join("%s %s" % (k, g[k]) for k in ("family", "computeCapability", "gfxTarget", "memoryMb", "name") if g.get(k))
+    print("    %s  %s %s  driver %s%s" % (g["pci"], g["vendor"], g["deviceId"], g["driver"] or "(none)", ("  (" + extra + ")") if extra else ""))
+print("  PyTorch %s backends, in the order they are preferred:" % d["torch"])
+for b in d["backends"]:
+    mark = {"ready": "[ READY ]", "host-setup": "[ SETUP ]", "unsupported": "[  no   ]"}[b["verdict"]]
+    print("    %s %-6s %s%s" % (mark, b["id"], b["title"], "" if b["ruleVerified"] else "  (rule not yet confirmed by a build)"))
+    for r in b["reasons"]:
+        print("              " + r)
+    if b.get("hostSetup"):
+        print("              host needs: " + b["hostSetup"])
+r = next(b for b in d["backends"] if b["id"] == d["recommended"])
+print("  Recommended: %s" % d["recommended"])
+print("    build: " + r["build"])
+print("    run:   docker run --rm -p 9820:9820 %s%s" % ((" ".join(r["run"]) + " ") if r["run"] else "", d["image"]))
 ' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
 esac
