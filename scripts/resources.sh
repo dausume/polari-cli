@@ -355,7 +355,11 @@ for key in ("replicated", "sharded"):
         print("      %-24s not possible: %s" % (key, s.get("why", ""))); continue
     print("      %-24s %s with %s; %.0f%% efficient (step %.2fs compute + %.2fs network); %sx the best device" % (
         s["strategy"], s["train_params_text"], ", ".join(s.get("members", [])), 100 * s.get("efficiency", 0), s.get("step_compute_s", 0), s.get("step_comm_s", 0), s.get("equivalent_of_best_single")))
-    print("      %-24s largest that fits: %s (%s), %s days to train it" % ("", s["largest_that_fits_text"], ", ".join(s["largest_that_fits_members"]), s["largest_that_fits_days"]))
+    ttxt = s.get("largest_that_fits_time_text")
+    if not ttxt and s.get("largest_that_fits_days") is not None:
+        dd = s["largest_that_fits_days"]
+        ttxt = ("%.3g h" % (dd * 24)) if dd <= 1 else ("%.3g days" % dd) if dd <= 7 else ("%.3g weeks" % (dd / 7)) if dd <= 35 else ("%.3g months continuous" % (dd * 24 / 730))
+    print("      %-24s largest that fits: %s (%s), %s to train it" % ("", s["largest_that_fits_text"], ", ".join(s["largest_that_fits_members"]), ttxt))
 r = d["inference"]; c = r["core_ai_maximum"]; cl = r["cluster_equivalent"]
 print()
 print("  RUNNING A MODEL  (%s · at least %g tokens/s · %d-token prompts)" % (k["quant"], k["min_tokens_per_s"], k["prompt_tokens"]))
@@ -424,15 +428,16 @@ need = ("%g busy hours a month" % k["hours_per_month"]) if k["hours_per_month"] 
 print("  Need: %s over %g months%s · stack %s · electricity $%g/kWh · EUR at %g USD" % (need, k["months"], (", %g GB of GPU memory" % k["need_memory_gb"]) if k["need_memory_gb"] else "", k["stack"], k["kwh_price"], k["usd_per_eur"]))
 isle = d.get("isle_now")
 if isle:
-    print("  The isle now: %s ATU/day, %s AIU/hour in all" % (isle["atu_per_day_all"], isle["aiu_per_hour_all"]))
+    print("  The isle now: %s ATU/day, %s AIU/hour in all%s" % (isle["atu_per_day_all"], isle["aiu_per_hour_all"], ("; this job on every device at once: %s at best" % isle["job_time_text_all"]) if isle.get("job_time_text_all") else ""))
     for x in isle["devices"]:
-        print("    %-14s %s ATU/day · %s AIU/h · trains up to %s · runs up to %s%s" % (x["node"], x["atu_per_day"], x["aiu_per_hour"], x["trains_up_to"], x["runs_up_to"], " (busy)" if x["busy"] else ""))
+        job = (" · this job: %s" % x["job_time_text"] + ("" if x.get("job_fits", True) else " (but too large to train here)")) if x.get("job_time_text") else ""
+        print("    %-14s %s ATU/day · %s AIU/h · trains up to %s · runs up to %s%s%s" % (x["node"], x["atu_per_day"], x["aiu_per_hour"], x["trains_up_to"], x["runs_up_to"], job, " (busy)" if x["busy"] else ""))
 print()
 for o in d["offers"]:
     mark = "[ MEETS ]" if o["meets"] else "[  no   ]"
     total = ("$%.0f (%s/month)" % (o["total_usd"], "$%.0f" % o["per_month_usd"])) if o.get("total_usd") is not None else "-"
     per = " · ".join(x for x in (("$%.2f/ATU" % o["usd_per_atu"]) if o.get("usd_per_atu") else "", ("$%.3f/AIU" % o["usd_per_aiu"]) if o.get("usd_per_aiu") else "") if x)
-    print("  %s %-28s %-5s %-20s %-26s %s%s" % (mark, o["name"], o.get("backend") or "?", total, per, "" if o["budget_fit"] else "OUTSIDE THE BUDGET RULE ", "(%.0f h)" % o["hours"] if o.get("hours") is not None else ""))
+    print("  %s %-28s %-5s %-20s %-26s %s%s" % (mark, o["name"], o.get("backend") or "?", total, per, "" if o["budget_fit"] else "OUTSIDE THE BUDGET RULE ", "(%s)" % (o.get("time_text") or "%.0f h" % o["hours"]) if o.get("hours") is not None else ""))
     a = o["adds"]
     print("            %s ATU/day · %s AIU/h · trains up to %s · runs up to %s · in %g days trains %s (%s-bound)" % (a["atu_per_day"] if a["atu_per_day"] is not None else "?", a["aiu_per_hour"] if a["aiu_per_hour"] is not None else "?", a["trains_up_to"], a["runs_up_to"], k["train_days"], a["optimal_model_in_train_days"] or "?", a["optimal_bound_by"] or "rate unknown"))
     print("            efficiency %s (%s)" % (a["efficiency"], a["basis"]))
