@@ -80,7 +80,7 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                     ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--save <name>${NC}
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
-  ${CYAN}rungs${NC}                           THE MEMORY LADDER (12/16/24/32/48/64/96 GB): what each rung can train, fine-tune and
+  ${CYAN}rungs${NC}                           THE MEMORY LADDER (6/8/12/16/24/32/48/64/96 GB): what each rung can train, fine-tune and
                                   run, per model size, feasible from memory; practical at ${CYAN}--tflops${NC} / ${CYAN}--gbps${NC} or per card
                                   on record  ${CYAN}--rungs${NC} 12,16  ${CYAN}--models${NC} 1e8,1e9  ${CYAN}--backend${NC}  ${CYAN}--stack${NC}  ${CYAN}--practical-days${NC}
 
