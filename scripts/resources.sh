@@ -80,6 +80,9 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                     ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--save <name>${NC}
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
+  ${CYAN}rungs${NC}                           THE MEMORY LADDER (12/16/24/32/48/64/96 GB): what each rung can train, fine-tune and
+                                  run, per model size, feasible from memory; practical at ${CYAN}--tflops${NC} / ${CYAN}--gbps${NC} or per card
+                                  on record  ${CYAN}--rungs${NC} 12,16  ${CYAN}--models${NC} 1e8,1e9  ${CYAN}--backend${NC}  ${CYAN}--stack${NC}  ${CYAN}--practical-days${NC}
 
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
@@ -548,6 +551,35 @@ print(json.dumps(d))' "$params" "$2" "$1") || exit 2; shift 2 ;;
 one(d)
 if d.get("saved"):
     print("  saved as TrainingPlan %s" % d["saved"])
+' ;;
+    rungs|ladder)
+        params='{}'
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --rungs|--models|--headroom|--tflops|--gbps|--backend|--stack|--buffer|--practical-days|--finetune-tokens|--min-tokens-per-s)
+                    [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
+                    params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
+                *) log_error "unknown: pol resources rungs $1"; exit 2 ;;
+            esac
+        done
+        solve resources-run-memory-rungs "$params"
+        show "$RESULT" '
+if not d.get("ok"):
+    print("  " + d.get("error", "refused")); raise SystemExit
+k = d["knobs"]
+speed = ("at %g TFLOP/s, %g GB/s (%s, %s)" % (k["tflops"], k["gbps"], k["backend"], k["stack"])) if k["tflops"] or k["gbps"] else "memory only: practical needs a speed (--tflops / --gbps) or a card on record"
+print("  THE MEMORY LADDER  (headroom %g · %s)" % (k["headroom"], speed))
+print("  per model: T = train from scratch, F = fine-tune (QLoRA), R = run;  P practical · Y feasible · i impractical · - infeasible")
+print()
+sym = lambda c: "-" if c["feasible"] == "infeasible" else ("P" if c["practical"] == "practical" else ("i" if c["practical"] == "impractical" else "Y"))
+for g in d["rungs"]:
+    print("  %3g GB   trains up to %-6s fine-tunes up to %-6s runs up to %s (int4), %s (bf16)" % (g["memory_gb"], g["trains_up_to"], g["finetunes_up_to"], g["runs_up_to_int4"], g["runs_up_to_bf16"]))
+    print("           " + "  ".join("%s %s%s%s" % (c["params"], sym(c["train"]), sym(c["finetune"]), sym(c["run"])) for c in g["models"]))
+    for c in g["cards_on_record"]:
+        pu = c["practical_up_to"]
+        print("           card %-28s %-5s practical: train %-5s fine-tune %-5s run %s%s" % (c["name"], c.get("backend") or "?", pu["train"] or "none", pu["finetune"] or "none", pu["run"] or "none", "" if c["verified"] else "  (a figure unverified)"))
+    print()
+print("  " + d["basis"])
 ' ;;
     train-plans|plans)
         [ $# -eq 0 ] || { log_error "pol resources train-plans takes no arguments"; exit 2; }
