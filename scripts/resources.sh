@@ -46,6 +46,16 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   torch-engines image to build and the docker run flags for it. Local, read-only;
                                   rules: polari-torch-tools/backends.json  (${CYAN}--table F${NC}  ${CYAN}--no-programs${NC})
 
+  ${CYAN}compute${NC}                         what THIS device can do for AI: CPU throughput MEASURED (numpy, nice 19, a few
+                                  seconds), memory, network link, GPUs and their PyTorch backend  (${CYAN}--no-bench${NC})
+  ${CYAN}compute --record <node>${NC}         the same, and WRITES it as the node's NodeComputeReading row (one per device)
+  ${CYAN}compute --recorded [<node>]${NC}     the rows as they stand
+  ${CYAN}ai-capacity${NC}                     from the rows: the CORE AI MAXIMUM (what one computer trains alone) and the
+                                  CLUSTER EQUIVALENT (replicated and sharded): different capabilities, never one sum
+                                    ${CYAN}--days N${NC} (7)  ${CYAN}--mfu F${NC} (0.5)  ${CYAN}--headroom F${NC} (0.7)  ${CYAN}--sync-every N${NC} (1; >1 = local SGD)
+                                    ${CYAN}--step-tokens N${NC} (32768)  ${CYAN}--link-efficiency F${NC} (0.9)
+                                  all through solutions: resources-run-compute-record | -list | resources-run-ai-capacity
+
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
 USAGE
@@ -259,6 +269,88 @@ r = next(b for b in d["backends"] if b["id"] == d["recommended"])
 print("  Recommended: %s" % d["recommended"])
 print("    build: " + r["build"])
 print("    run:   docker run --rm -p 9820:9820 %s%s" % ((" ".join(r["run"]) + " ") if r["run"] else "", d["image"]))
+' ;;
+    compute)
+        table="${POLARI_TORCH_BACKENDS:-$SCRIPT_DIR/../../polari-rf-node/polari-torch-tools/backends.json}"; record=''; rd=()
+        recorded=0; rnode=''
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --record) [ -n "${2:-}" ] || { log_error "usage: pol resources compute --record <node>"; exit 2; }; record=$2; shift 2 ;;
+                --recorded) recorded=1; shift; case "${1:-}" in ''|--*) ;; *) rnode=$1; shift ;; esac ;;
+                --table) [ -n "${2:-}" ] || { log_error "--table needs a file"; exit 2; }; table=$2; shift 2 ;;
+                --no-bench|--no-programs) rd+=("$1"); shift ;;
+                *) log_error "unknown: pol resources compute $1"; exit 2 ;;
+            esac
+        done
+        if [ "$recorded" = 1 ]; then
+            solve resources-run-compute-list "$(python3 -c 'import json,sys; print(json.dumps({"node": sys.argv[1]}))' "$rnode")"
+            show "$RESULT" '
+for r in d.get("rows", []):
+    print("  %-12s %6.1f GFLOP/s  %6d MB free  %5d Mbit/s  torch %-6s%s  (%s)" % (r["node_name"], r["cpu_gflops"], r["ram_available_mb"], r["nic_mbps"], r["torch_backend"], "  BUSY" if r["busy"] else "", (r["observed_at"] or "")[:16]))
+if not d.get("rows"):
+    print("  no reading yet (pol resources compute --record <node>, run on that device)")
+'
+            exit 0
+        fi
+        [ -f "$table" ] || { log_error "no backend table at $table (--table or POLARI_TORCH_BACKENDS)"; exit 2; }
+        READING=$(python3 "$SCRIPT_DIR/lib/compute_reading.py" --table "$table" "${rd[@]+"${rd[@]}"}") || exit 2
+        if [ -n "$record" ]; then
+            solve resources-run-compute-record "$(printf '%s' "$READING" | NODE="$record" pretty 'import os; print(json.dumps({"node": os.environ["NODE"], "reading": d}))')"
+        fi
+        if [ "$JSON" = 1 ]; then printf '%s\n' "$READING"; exit 0; fi
+        printf '%s' "$READING" | RECORDED="$record" pretty '
+import os
+print("  CPU   %s, %d cores (%s)" % (d["cpu_model"], d["cpu_cores"], d["cpu_flags"] or "no AVX2"))
+print("        %.1f GFLOP/s fp32: %s" % (d["cpu_gflops"], d["cpu_gflops_how"]))
+busy = d["load_avg"] > d["cpu_cores"] / 2.0
+print("        load %.2f%s" % (d["load_avg"], "  BUSY: this is what was free, measure again when idle" if busy else ""))
+print("  RAM   %d MB available of %d" % (d["ram_available_mb"], d["ram_total_mb"]))
+print("  NET   %s" % (("%d Mbit/s wired" % d["nic_mbps"]) if d["nic_mbps"] else "no wired link up"))
+for a in d["accelerators"]:
+    print("  GPU   %s %s %s: %s%s" % (a["pci"], a["vendor"], a["deviceId"], a["verdict"], (" (" + a["backend"] + ")") if a["backend"] else ""))
+print("  PyTorch backend: %s" % d["torch_backend"])
+if os.environ.get("RECORDED"):
+    print("  [ OK ] recorded as the NodeComputeReading of " + os.environ["RECORDED"])
+' ;;
+    ai-capacity|ai)
+        params='{}'
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --days|--mfu|--headroom|--sync-every|--step-tokens|--link-efficiency)
+                    [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
+                    params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
+                *) log_error "unknown: pol resources ai-capacity $1"; exit 2 ;;
+            esac
+        done
+        solve resources-run-ai-capacity "$params"
+        show "$RESULT" '
+if not d.get("ok"):
+    print("  " + d.get("error", "refused")); raise SystemExit
+k = d["knobs"]; c = d["core_ai_maximum"]; cl = d["cluster_equivalent"]
+print("  Budget %g days · mfu %g · memory headroom %g · %d devices read" % (k["days"], k["mfu"], k["headroom"], d["devices"]))
+print()
+print("  CORE AI MAXIMUM (one computer alone): %s" % c["node"])
+print("    trains %s params compute-optimally (bound by %s), on %s at %.1f effective GFLOP/s" % (c["train_params_text"], c["bound_by"], c["target"], c["effective_gflops"]))
+size = lambda v: ("%.3gM" % (v / 1e6)) if v < 1e9 else ("%.3gB" % (v / 1e9))
+print("    memory alone would hold: train %s · QLoRA fine-tune %s · run bf16 %s · run 4-bit %s" % tuple(
+    size(v) for v in (c["train_params_memory"], c["finetune_qlora_params"], c["inference_bf16_params"], c["inference_int4_params"])))
+for n in c["notes"]:
+    print("    note: " + n)
+print()
+print("  CLUSTER EQUIVALENT (the devices together): %s params, %sx the core (%s)" % (cl["train_params_text"], cl["gain_over_core"], cl["best"]))
+for key in ("replicated", "sharded"):
+    s = cl[key]
+    if not s.get("possible"):
+        print("    %-26s not possible: %s" % (key, s.get("why", ""))); continue
+    print("    %-26s trains %s with %s; %.0f%% efficient (step %.2fs compute + %.2fs network); = %sx the best single device" % (
+        s["strategy"], s["train_params_text"], ", ".join(s.get("members", [])), 100 * s.get("efficiency", 0), s.get("step_compute_s", 0), s.get("step_comm_s", 0), s.get("equivalent_of_best_single")))
+    print("    %-26s largest that fits at all: %s (%s), %.0f%% efficient, %s days to train compute-optimally" % (
+        "", s["largest_that_fits_text"], ", ".join(s["largest_that_fits_members"]), 100 * s["largest_that_fits_efficiency"], s["largest_that_fits_days"]))
+print()
+print("  per device:")
+for s in d["per_device"]:
+    print("    %-12s %-8s %8.1f GFLOP/s  trains %-7s (%s)%s" % (s["node"], s["target"], s["effective_gflops"], s["train_params_text"], s["bound_by"], "  [" + "; ".join(s["notes"]) + "]" if s["notes"] else ""))
+print("  " + d["basis"])
 ' ;;
     *) log_error "unknown verb: pol resources $cmd"; usage; exit 2 ;;
 esac

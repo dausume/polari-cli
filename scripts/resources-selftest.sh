@@ -173,6 +173,7 @@ SH
 OPT="$T/opt"; mkdir -p "$OPT"
 printf '#!/bin/bash\necho "FreeCAD 1.1.4 Revision: 1 (Git)"\n' > "$OPT/freecadcmd"; printf 'not a program\n' > "$OPT/notes.txt"
 chmod +x "$BIN/pol-st-blender" "$OPT/freecadcmd"
+CAP_JSON='{"ok": true, "knobs": {"days": 7.0, "mfu": 0.5, "headroom": 0.7, "sync_every": 1, "step_tokens": 32768, "link_efficiency": 0.9}, "devices": 3, "core_ai_maximum": {"node": "pol-core", "target": "cpu", "effective_gflops": 151.4, "usable_gb": 4.92, "train_params": 27623468, "train_params_text": "27.6M", "bound_by": "compute budget", "train_params_memory": 307363840, "train_params_budget": 27623468, "tokens_per_s_at_that_size": 913.5, "finetune_qlora_params": 6557095253, "inference_bf16_params": 2458910720, "inference_int4_params": 9835642880, "notes": []}, "per_device": [{"node": "pol-core", "target": "cpu", "effective_gflops": 151.4, "usable_gb": 4.92, "train_params": 27623468, "train_params_text": "27.6M", "bound_by": "compute budget", "train_params_memory": 307363840, "train_params_budget": 27623468, "tokens_per_s_at_that_size": 913.5, "finetune_qlora_params": 6557095253, "inference_bf16_params": 2458910720, "inference_int4_params": 9835642880, "notes": []}, {"node": "isle-core", "target": "cpu", "effective_gflops": 140.8, "usable_gb": 4.04, "train_params": 26638918, "train_params_text": "26.6M", "bound_by": "compute budget", "train_params_memory": 252313599, "train_params_budget": 26638918, "tokens_per_s_at_that_size": 880.9, "finetune_qlora_params": 5382690133, "inference_bf16_params": 2018508799, "inference_int4_params": 8074035199, "notes": []}, {"node": "econ-core", "target": "cpu", "effective_gflops": 1.9, "usable_gb": 2.2, "train_params": 3094511, "train_params_text": "3.09M", "bound_by": "compute budget", "train_params_memory": 137625600, "train_params_budget": 3094511, "tokens_per_s_at_that_size": 102.3, "finetune_qlora_params": 2936012800, "inference_bf16_params": 1101004800, "inference_int4_params": 4404019200, "notes": ["measured while busy (load 7.3 on 4 cores): this is what was free, not what the device has"]}], "cluster_equivalent": {"replicated": {"strategy": "replicated", "possible": true, "note": "every member holds the whole model: adds compute, not memory; a member too small to hold it sits out", "largest_that_fits_params": 298569229, "largest_that_fits_text": "299M", "largest_that_fits_efficiency": 1.0, "largest_that_fits_members": ["pol-core"], "largest_that_fits_days": 817.8, "train_params": 36635758, "train_params_text": "36.6M", "members": ["pol-core", "isle-core", "econ-core"], "efficiency": 0.934, "effective_gflops": 274.6, "step_compute_s": 24.491, "step_comm_s": 1.737, "equivalent_of_best_single": 1.81}, "sharded": {"strategy": "sharded (FSDP / ZeRO-3)", "possible": true, "note": "the model is split over the members: adds memory, but pays the network on every step", "largest_that_fits_params": 684326143, "largest_that_fits_text": "684M", "largest_that_fits_efficiency": 0.949, "largest_that_fits_members": ["pol-core", "isle-core", "econ-core"], "largest_that_fits_days": 2329.2, "train_params": 36635758, "train_params_text": "36.6M", "members": ["pol-core", "isle-core", "econ-core"], "efficiency": 0.949, "effective_gflops": 279.2, "step_compute_s": 24.491, "step_comm_s": 1.303, "equivalent_of_best_single": 1.84}, "best": "replicated", "train_params": 36635758, "train_params_text": "36.6M", "gain_over_core": 1.33}, "basis": "compute: measured matrix throughput x mfu; memory: measured available x headroom; the rest are the cited rules in resources/custom/ai_capacity.py (estimates, not a training run)"}'
 door() { printf '{"success": true, "solutionName": "x", "trace": {"status": "completed", "finalReturnValue": %s}}' "$1"; }
 WANTED='{"ok": true, "module": "", "count": 3, "conflicts": [{"tool": "make", "probes": ["gmake", "make"]}], "tools": [{"tool": "blender", "probe": "pol-st-blender", "knob": "POLARI_BLENDER", "modules": ["mechanical"]}, {"tool": "freecad", "probe": "pol-st-freecadcmd", "knob": "POLARI_FREECAD", "modules": ["mechanical"]}, {"tool": "ngspice", "probe": "pol-st-not-installed", "knob": "POLARI_NGSPICE", "modules": ["computelod", "hwdigital"]}]}'
 tools() { ( env -u POLARI_BLENDER -u POLARI_FREECAD -u POLARI_NGSPICE PATH="$BIN:$PATH" bash "$HERE/resources.sh" tools "$@" ); }
@@ -288,6 +289,37 @@ eq  'tools --recorded with --record: usage, exit 2' 2 "$rc"
 out=$(tools --nonsense --api $API 2>&1); rc=$?
 eq  'tools with an unknown flag: exit 2' 2 "$rc"
 
+# ---------------------------------------------------------------- compute + ai-capacity (aic-1)
+# compute reads a FAKE device (--no-bench: nothing is measured, --no-programs: no nvidia-smi/docker started); the
+# backend answer of ai-capacity is canned from the real calculator (resources/custom/ai_capacity.capacity).
+TBL="$T/backends.json"; cp "$HERE/../../polari-rf-node/polari-torch-tools/backends.json" "$TBL" 2>/dev/null || printf '{"torch":"2.14.0","order":["cpu"],"backends":{"cpu":{"vendor":"any","title":"CPU","needs":{},"run":[]}}}' > "$TBL"
+compute() { ( env PATH="$BIN:$PATH" POLARI_TORCH_BACKENDS="$TBL" bash "$HERE/resources.sh" compute "$@" ); }
+set_reply "$(door '{"ok": true, "node": "pol-core", "busy": false}')"
+out=$(compute --no-bench --no-programs --api $API 2>&1); rc=$?
+eq  'compute: exit 0' 0 "$rc"
+has 'compute: names the PyTorch backend' 'PyTorch backend:' "$out"
+has 'compute --no-bench: says it did not measure' 'not measured (--no-bench)' "$out"
+eq  'compute: nothing is sent without --record' 0 "$(wc -l < "$LOG" | tr -d ' ')"
+out=$(compute --no-bench --no-programs --json 2>&1)
+has 'compute --json: the reading the record analysis takes' '"torch_backend"' "$out"
+out=$(compute --no-bench --no-programs --record pol-core --api $API 2>&1); rc=$?
+eq  'compute --record: exit 0' 0 "$rc"
+eq  'compute --record: the record solution' 'resources-run-compute-record' "$(body_of "$BODY" 'd["solutionName"]')"
+eq  'compute --record: the node is the input' 'pol-core' "$(body_of "$BODY" 'd["inputParams"]["node"]')"
+has 'compute --record: the whole reading goes with it' 'cpu_gflops' "$(body_of "$BODY" 'sorted(d["inputParams"]["reading"])')"
+has 'compute --record: said' 'recorded as the NodeComputeReading of pol-core' "$out"
+set_reply "$(door "$CAP_JSON")"
+out=$(pol ai-capacity --days 14 --sync-every 50 --api $API 2>&1); rc=$?
+eq  'ai-capacity: exit 0' 0 "$rc"
+eq  'ai-capacity: the solution' 'resources-run-ai-capacity' "$(body_of "$BODY" 'd["solutionName"]')"
+eq  'ai-capacity: knobs are inputs (--sync-every -> sync_every)' "{'days': '14', 'sync_every': '50'}" "$(body_of "$BODY" 'd["inputParams"]')"
+has 'ai-capacity: the core AI maximum is its own answer' 'CORE AI MAXIMUM (one computer alone): pol-core' "$out"
+has 'ai-capacity: the cluster equivalent is its own answer' 'CLUSTER EQUIVALENT (the devices together)' "$out"
+has 'ai-capacity: both cluster strategies' 'sharded (FSDP / ZeRO-3)' "$out"
+has 'ai-capacity: a busy reading is named' 'measured while busy' "$out"
+out=$(pol ai-capacity --bogus 2>&1); rc=$?
+eq  'ai-capacity: an unknown flag is exit 2' 2 "$rc"
+
 # ---------------------------------------------------------------- unreachable / unknown / help
 set_reply '' 000 7
 out=$(pol nodes --api $API 2>&1); rc=$?
@@ -297,7 +329,7 @@ out=$(pol nonsense 2>&1); rc=$?
 eq  'unknown verb: exit 2' 2 "$rc"
 out=$(pol help 2>&1); rc=$?
 eq  'help: exit 0' 0 "$rc"
-for v in 'device --record <node>' 'nodes' 'refresh <node>' 'profiles [<subject>]' 'measure <subject>' 'fit <node>' 'tools --record <node>' 'tools --recorded [<node>]' '--path <tool>=<program>'; do has "help names: $v" "$v" "$out"; done
+for v in 'device --record <node>' 'nodes' 'refresh <node>' 'profiles [<subject>]' 'measure <subject>' 'fit <node>' 'tools --record <node>' 'tools --recorded [<node>]' '--path <tool>=<program>' 'compute --record <node>' 'ai-capacity' 'accelerators'; do has "help names: $v" "$v" "$out"; done
 has 'the command is registered in index.js' "script: 'resources.sh'" "$(cat "$HERE/../index.js")"
 
 echo "$PASS/$((PASS+FAIL)) resources-selftest checks passed"; [ "$FAIL" -eq 0 ]
