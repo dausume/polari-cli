@@ -83,6 +83,7 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   ${CYAN}--step-tokens${NC} (524288)  ${CYAN}--micro-tokens${NC} (16384)
                                   DIFFERENT cards together: ${CYAN}--on cluster:offer:a*2,offer:b,benchmark:box${NC} ${CYAN}--link-gbps G${NC}
                                   (the batch split by speed; across GPU vendors the plan says the collectives go over gloo)
+                                  ${CYAN}--sync-every H${NC} (1): local SGD, a sync every H steps (the network / H; slower convergence, unpriced)
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
   ${CYAN}benchmark${NC}                       MEASURE what this device achieves under PyTorch: asks the torch-engines worker's
@@ -543,7 +544,7 @@ print("  " + d["basis"])
         fi
         while [ $# -gt 0 ]; do
             case "$1" in
-                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens)
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens|--sync-every)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 --on|--run-on)
@@ -575,7 +576,7 @@ if d.get("saved"):
         params='{}'
         while [ $# -gt 0 ]; do
             case "$1" in
-                --rungs|--models|--headroom|--tflops|--gbps|--backend|--stack|--buffer|--practical-days|--finetune-tokens|--min-tokens-per-s|--count|--link-gbps|--step-tokens|--micro-tokens)
+                --rungs|--models|--headroom|--tflops|--gbps|--backend|--stack|--buffer|--practical-days|--finetune-tokens|--min-tokens-per-s|--count|--link-gbps|--step-tokens|--micro-tokens|--sync-every)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 *) log_error "unknown: pol resources rungs $1"; exit 2 ;;

@@ -495,6 +495,12 @@ has 'benchmark --recorded: the row' 'box:accelerator' "$out"
 set_reply "$(door "$PLAN_JSON")"
 out=$(pol train-plan --params 1e8 --on benchmark:box --api $API 2>&1); rc=$?
 eq  'train-plan --on benchmark:<node>: the substrate kind is benchmark' "{'params': '1e8', 'substrate_kind': 'benchmark', 'substrate': 'box'}" "$(body_of "$BODY" 'd["inputParams"]')"
+set_reply "$(door "$PLAN_JSON")"
+out=$(pol train-plan --params 5e8 --on offer:x --count 4 --sync-every 8 --api $API 2>&1); rc=$?
+eq  'train-plan --sync-every: an input' '8' "$(body_of "$BODY" 'd["inputParams"]["sync_every"]')"
+set_reply "$(door "$CRUNG_JSON")"
+out=$(pol rungs --count 4 --sync-every 8 --api $API 2>&1); rc=$?
+eq  'rungs --sync-every: an input' '8' "$(body_of "$BODY" 'd["inputParams"]["sync_every"]')"
 out=$(pol benchmark --bogus 2>&1); rc=$?
 eq  'benchmark: an unknown flag is exit 2' 2 "$rc"
 
