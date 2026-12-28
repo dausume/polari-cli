@@ -532,6 +532,8 @@ for o in d["offers"]:
 print()
 print("  Cheapest that meets the need: %s; within the fixed-budget rule: %s" % (d["cheapest"] or "none", d["cheapest_within_budget_rule"] or "none"))
 print("  Cheapest per ATU (training): %s · per AFTU (fine-tuning): %s · per AIU (running): %s" % (d["cheapest_per_atu"] or "none", d.get("cheapest_per_aftu") or "none", d["cheapest_per_aiu"] or "none"))
+if d.get("caution"):
+    print("  CAUTION: " + d["caution"])
 print("  " + d["basis"])
 ' ;;
     train-plan|plan)
