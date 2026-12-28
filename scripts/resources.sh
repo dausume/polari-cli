@@ -83,6 +83,8 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   ${CYAN}--step-tokens${NC} (524288)  ${CYAN}--micro-tokens${NC} (16384)
                                   DIFFERENT cards together: ${CYAN}--on cluster:offer:a*2,offer:b,benchmark:box${NC} ${CYAN}--link-gbps G${NC}
                                   (the batch split by speed; across GPU vendors the plan says the collectives go over gloo)
+                                  ${CYAN}--slow-factor F${NC} (2): practical-slow up to F x --practical-days; 1 = a hard line
+                                  ${CYAN}--usd-per-day D${NC}: what a day sooner is worth, to weigh cost against time
                                   ${CYAN}--link-efficiency F${NC} (0.9; measured by the torch worker's /collective)
                                   ${CYAN}--sync-every H${NC} (1): local SGD, a sync every H steps (the network / H; slower convergence, unpriced)
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
@@ -158,13 +160,27 @@ def one(x):
     if c.get("usd_buffered") is not None:
         print("    cost      $%.0f with the buffer%s" % (c["usd_buffered"], ("  (" + c["note"] + ")") if c.get("note") else ""))
     FE = {"feasible": "FEASIBLE", "infeasible": "INFEASIBLE (at any time)", "unknown": "UNKNOWN"}
-    PR = {"practical": "PRACTICAL", "impractical": "IMPRACTICAL", "over-limit": "OVER A LIMIT", "n/a": "-"}
+    PR = {"practical": "PRACTICAL", "practical-slow": "PRACTICAL, SLOW", "impractical": "IMPRACTICAL", "over-limit": "OVER A LIMIT", "n/a": "-"}
     print("    TRAIN     %s · %s" % (FE[f["verdict"]], PR[pr.get("verdict", "n/a")]))
     print("              feasible? %s" % f["why"])
     if f.get("could_hold_it"):
         print("              could hold it: %s" % ", ".join(f["could_hold_it"]))
     if pr.get("verdict", "n/a") != "n/a":
         print("              practical? %s" % pr["why"])
+    to = x.get("trade_off") or {}
+    if to.get("ok"):
+        print("    TRADE-OFF %s (%d options on record)" % (to.get("verdict", "-"), to["options"]))
+        cp = to.get("cheapest_practical")
+        if cp:
+            d = cp["costs_more_by_usd"]
+            print("              cheapest practical: %s, %s, $%.0f (%s, %g days sooner)" % (cp["option"], cp["time"], cp["usd"], ("$%.0f more" % d) if d > 0 else ("$%.0f less" % -d), cp["saves_days"]))
+        cr = to.get("cheapest_rented")
+        if cr:
+            print("              cheapest rented:    %s, %s, $%.0f (for this one job; nothing kept)" % (cr["option"], cr["time"], cr["usd"]))
+        for y in (to.get("frontier_to_own") or to.get("frontier") or [])[:6]:
+            print("              frontier  %-30s %-24s $%-9.0f %s%s" % (y["option"], y["time"], y["usd"], y["practical"], ("  weighed $%.0f" % y["weighed_usd"]) if "weighed_usd" in y else ""))
+        if to.get("best_weighed"):
+            print("              best weighed at $%g a day: %s" % (to["usd_per_day"], to["best_weighed"]))
     ru = x.get("running") or {}
     if ru:
         on = ru.get("on") or {}
@@ -545,7 +561,7 @@ print("  " + d["basis"])
         fi
         while [ $# -gt 0 ]; do
             case "$1" in
-                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens|--sync-every|--link-efficiency)
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens|--sync-every|--link-efficiency|--slow-factor|--usd-per-day)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 --on|--run-on)
