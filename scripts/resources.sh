@@ -73,7 +73,7 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   bare minimum), the time and the cost; TRAIN, RUN and FINE-TUNE judged apart, each on two axes:
                                   FEASIBLE (at all, given any time: can it hold the model) and PRACTICAL (within
                                   --practical-days of continuous running and the limits; running: fast enough)
-                                    ${CYAN}--params P${NC} [${CYAN}--tokens T${NC} | ${CYAN}--tokens-per-param${NC} (20)]  ${CYAN}--on offer:<name>${NC} | ${CYAN}node:<name>${NC} | ${CYAN}isle${NC}
+                                    ${CYAN}--params P${NC} [${CYAN}--tokens T${NC} | ${CYAN}--tokens-per-param${NC} (20)]  ${CYAN}--on offer:<name>${NC} | ${CYAN}node:<name>${NC} | ${CYAN}benchmark:<node>${NC} | ${CYAN}isle${NC}
                                     ${CYAN}--run-on${NC} (default: --on)  ${CYAN}--min-tokens-per-s${NC} (5)  ${CYAN}--practical-days${NC} (14)
                                   and a third verdict, FINE-TUNE: QLoRA of a pretrained model that size on the --on
                                   substrate  ${CYAN}--finetune-tokens${NC} (100M)
@@ -83,6 +83,12 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   ${CYAN}--step-tokens${NC} (524288)  ${CYAN}--micro-tokens${NC} (16384)
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
+  ${CYAN}benchmark${NC}                       MEASURE what this device achieves under PyTorch: asks the torch-engines worker's
+                                  /benchmark (matmul TFLOP/s, copy and decode GB/s, a training step in ATU/h, the
+                                  fine-tune shape in AFTU/h)  ${CYAN}--url${NC} (http://localhost:9820)  ${CYAN}--seconds${NC} (20, <= 120)
+                                  ${CYAN}--size small|medium${NC}  ${CYAN}--device accelerator|cpu${NC}  ${CYAN}--record <node>${NC} keeps it as the
+                                  node's AcceleratorBenchmark (then: train-plan --on benchmark:<node>, rates MEASURED)
+  ${CYAN}benchmark --recorded${NC} [<node>]   the benchmarks kept
   ${CYAN}rungs${NC}                           THE MEMORY LADDER (6/8/12/16/24/32/48/64/96 GB): what each rung can train, fine-tune and
                                   run, per model size, feasible from memory; practical at ${CYAN}--tflops${NC} / ${CYAN}--gbps${NC} or per card
                                   on record  ${CYAN}--rungs${NC} 12,16  ${CYAN}--models${NC} 1e8,1e9  ${CYAN}--backend${NC}  ${CYAN}--stack${NC}  ${CYAN}--practical-days${NC}
@@ -540,8 +546,8 @@ print("  " + d["basis"])
 import json,sys
 d=json.loads(sys.argv[1]); v=sys.argv[2]; pre = "run_" if sys.argv[3] == "--run-on" else ""
 if v == "isle": d[pre+"substrate_kind"], d[pre+"substrate"] = "isle", ""
-elif ":" in v and v.split(":",1)[0] in ("offer","node"): d[pre+"substrate_kind"], d[pre+"substrate"] = v.split(":",1)
-else: sys.exit("%s takes offer:<name>, node:<name> or isle" % sys.argv[3])
+elif ":" in v and v.split(":",1)[0] in ("offer","node","benchmark"): d[pre+"substrate_kind"], d[pre+"substrate"] = v.split(":",1)
+else: sys.exit("%s takes offer:<name>, node:<name>, benchmark:<node>[:accelerator|:cpu] or isle" % sys.argv[3])
 print(json.dumps(d))' "$params" "$2" "$1") || exit 2; shift 2 ;;
                 --save)
                     [ -n "${2:-}" ] || { log_error "--save needs a plan name"; exit 2; }
@@ -588,6 +594,59 @@ for g in d["rungs"]:
     print()
 print("  " + d["basis"])
 ' ;;
+    benchmark|bench)
+        url="${POL_TORCH_ENGINES_URL:-http://localhost:9820}"; bparams='{}'; record=''; recorded=0; rnode=''
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --url) [ -n "${2:-}" ] || { log_error "--url needs the worker's address"; exit 2; }; url="${2%/}"; shift 2 ;;
+                --seconds|--size|--device)
+                    [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
+                    bparams=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-")]=sys.argv[3]; print(json.dumps(d))' "$bparams" "$1" "$2"); shift 2 ;;
+                --record) [ -n "${2:-}" ] || { log_error "usage: pol resources benchmark --record <node>"; exit 2; }; record=$2; shift 2 ;;
+                --recorded) recorded=1; shift; if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then rnode=$1; shift; fi ;;
+                *) log_error "unknown: pol resources benchmark $1"; exit 2 ;;
+            esac
+        done
+        if [ "$recorded" = 1 ]; then
+            solve resources-run-benchmark-list "$(python3 -c 'import json,sys; print(json.dumps({"node": sys.argv[1]}))' "$rnode")"
+            show "$RESULT" '
+for b in d.get("rows", []):
+    print("  %-26s %-24s %-8s torch %-14s matmul %6g TF  decode %6g GB/s  %g ATU/h  %g AFTU/h  %g AIU/h  %s" % (b["name"], (b.get("device_name") or "")[:24], b.get("backend") or "?", b.get("torch_version") or "?", b["matmul_tflops"], b["decode_gbps"], b["atu_per_hour"], b["aftu_per_hour"], b["aiu_per_hour"], (b.get("observed_at") or "")[:19]))
+print("  %d benchmarks" % d.get("count", 0))
+'
+            exit 0
+        fi
+        secs=$(python3 -c 'import json,sys; print(int(float(json.loads(sys.argv[1]).get("seconds", 20))) + 120)' "$bparams" 2>/dev/null) || { log_error "--seconds is not a number"; exit 2; }
+        out="$(mktemp)"; trap 'rm -f "$out"' EXIT
+        code=$(printf '%s' "$bparams" | curl -s --max-time "$secs" -o "$out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary @- "$url/benchmark") || {
+            log_error "no torch-engines worker answered at $url (start one: docker compose -p torch-engines -f docker-compose.torch-engines.yml up -d, or --url)"; exit 2; }
+        BRES=$(cat "$out")
+        if [ "$code" != 200 ]; then
+            [ "$JSON" = 1 ] && printf '%s\n' "$BRES"
+            printf '%s' "$BRES" | python3 -c 'import json,sys
+try: print("  refused (%s): %s" % (sys.argv[1], json.load(sys.stdin).get("error")))
+except Exception: print("  refused (%s)" % sys.argv[1])' "$code"
+            exit 1
+        fi
+        show "$BRES" '
+a = d.get("accelerator") or {}
+tv = d.get("torch") or {}
+print("  BENCHMARK  on %s%s  (%s, torch %s %s, %s run, %gs)" % (d["device"], (" - " + a.get("name", "")) if a else "", d["dtype"], tv.get("version", "?"), tv.get("backend", "?"), d.get("size"), d.get("elapsed_s", 0)))
+if d.get("memory_gb"):
+    print("    memory    %g GB" % d["memory_gb"])
+print("    matmul    %g TFLOP/s  (n %d)" % (d["matmul"]["tflops"], d["matmul"]["n"]))
+print("    copy      %g GB/s" % d["copy"]["gbps"])
+print("    decode    %g GB/s  ->  %g AIU an hour" % (d["decode"]["gbps"], d["decode"]["aiu_per_hour"]))
+t, f = d["train"], d["finetune"]
+print("    train     %g tokens/s on a %d-param MLP: %g TFLOP/s achieved (%g of the matmul)  ->  %g ATU an hour" % (t["tokens_per_s"], t["params"], t["achieved_tflops"], t.get("efficiency_vs_matmul") or 0, t["atu_per_hour"]))
+print("    fine-tune %g tokens/s, frozen base  ->  %g AFTU an hour (%g AFTU per ATU; the prior says 1.5)" % (f["tokens_per_s"], f["aftu_per_hour"], f.get("aftu_per_atu") or 0))
+for n in d.get("notes") or []:
+    print("    note      " + n)
+'
+        if [ -n "$record" ]; then
+            solve resources-run-benchmark-record "$(python3 -c 'import json,sys; print(json.dumps({"node": sys.argv[1], "result": sys.argv[2]}))' "$record" "$BRES")"
+            show "$RESULT" 'print("  recorded as AcceleratorBenchmark %s  (pol resources train-plan --on benchmark:%s ...)" % (d["row"]["name"], d["node"]))'
+        fi ;;
     train-plans|plans)
         [ $# -eq 0 ] || { log_error "pol resources train-plans takes no arguments"; exit 2; }
         solve resources-run-training-plans '{}'
