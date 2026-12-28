@@ -78,11 +78,15 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   and a third verdict, FINE-TUNE: QLoRA of a pretrained model that size on the --on
                                   substrate  ${CYAN}--finetune-tokens${NC} (100M)
                                     ${CYAN}--buffer${NC} (1.2)  ${CYAN}--stack${NC}  ${CYAN}--max-days D${NC}  ${CYAN}--max-usd U${NC}  ${CYAN}--save <name>${NC}
+                                  a CLUSTER of the --on offer or node: ${CYAN}--count N${NC} over ${CYAN}--link-gbps G${NC} (1); data parallel when
+                                  one copy holds the model, else sharded (ZeRO-3); the network's share of each step is paid
+                                  ${CYAN}--step-tokens${NC} (524288)  ${CYAN}--micro-tokens${NC} (16384)
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
   ${CYAN}rungs${NC}                           THE MEMORY LADDER (6/8/12/16/24/32/48/64/96 GB): what each rung can train, fine-tune and
                                   run, per model size, feasible from memory; practical at ${CYAN}--tflops${NC} / ${CYAN}--gbps${NC} or per card
                                   on record  ${CYAN}--rungs${NC} 12,16  ${CYAN}--models${NC} 1e8,1e9  ${CYAN}--backend${NC}  ${CYAN}--stack${NC}  ${CYAN}--practical-days${NC}
+                                  each rung as a cluster: ${CYAN}--count N${NC} cards over ${CYAN}--link-gbps G${NC} (running stays per card)
 
   Adding pieces one at a time:  pol resources device   → add ONE piece →   pol resources device
   Selftest: scripts/resources-selftest.sh (fake curl, fake docker, no network)
@@ -133,6 +137,9 @@ def one(x):
     print("  Plan %s%s" % (x["plan"], (": " + x["model_name"]) if x.get("model_name") else ""))
     print("    model     %s params x %s tokens (%g per param) = %g ATU bare, %g ATU with the %gx buffer; %g GB to train" % (j["params"], j["tokens"], j["tokens_per_param"], j["atu_bare"], j["atu_buffered"], j["buffer"], j["memory_to_train_gb"]))
     print("    on        %s %s (%s, %s stack): %s ATU/day, trains up to %s; efficiency %s (%s)" % (sb["kind"], sb["name"], sb.get("backend") or "?", rt["stack"], rt["atu_per_day"] if rt["atu_per_day"] is not None else "?", rt["trains_up_to"], rt["efficiency"], rt["basis"]))
+    cl = sb.get("cluster")
+    if cl:
+        print("    cluster   %d copies over %g Gb/s, %s: %.0f%% efficient (a step: %gs compute, %gs network); one copy trains up to %s" % (sb["count"], sb["link_gbps"], cl["strategy"], cl["efficiency"] * 100, cl["compute_s_per_step"], cl["network_s_per_step"], cl["one_copy_trains_up_to"]))
     if t.get("buffered_text"):
         print("    time      %s with the buffer (bare minimum %s)" % (t["buffered_text"], t["bare_text"]))
     c = x.get("cost") or {}
@@ -524,7 +531,7 @@ print("  " + d["basis"])
         fi
         while [ $# -gt 0 ]; do
             case "$1" in
-                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name)
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 --on|--run-on)
@@ -556,7 +563,7 @@ if d.get("saved"):
         params='{}'
         while [ $# -gt 0 ]; do
             case "$1" in
-                --rungs|--models|--headroom|--tflops|--gbps|--backend|--stack|--buffer|--practical-days|--finetune-tokens|--min-tokens-per-s)
+                --rungs|--models|--headroom|--tflops|--gbps|--backend|--stack|--buffer|--practical-days|--finetune-tokens|--min-tokens-per-s|--count|--link-gbps|--step-tokens|--micro-tokens)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 *) log_error "unknown: pol resources rungs $1"; exit 2 ;;
@@ -568,12 +575,12 @@ if not d.get("ok"):
     print("  " + d.get("error", "refused")); raise SystemExit
 k = d["knobs"]
 speed = ("at %g TFLOP/s, %g GB/s (%s, %s)" % (k["tflops"], k["gbps"], k["backend"], k["stack"])) if k["tflops"] or k["gbps"] else "memory only: practical needs a speed (--tflops / --gbps) or a card on record"
-print("  THE MEMORY LADDER  (headroom %g · %s)" % (k["headroom"], speed))
+print("  THE MEMORY LADDER  (headroom %g · %s%s)" % (k["headroom"], speed, (" · each rung %d cards over %g Gb/s" % (k["count"], k["link_gbps"])) if k.get("count", 1) > 1 else ""))
 print("  per model: T = train from scratch, F = fine-tune (QLoRA), R = run;  P practical · Y feasible · i impractical · - infeasible")
 print()
 sym = lambda c: "-" if c["feasible"] == "infeasible" else ("P" if c["practical"] == "practical" else ("i" if c["practical"] == "impractical" else "Y"))
 for g in d["rungs"]:
-    print("  %3g GB   trains up to %-6s fine-tunes up to %-6s runs up to %s (int4), %s (bf16)" % (g["memory_gb"], g["trains_up_to"], g["finetunes_up_to"], g["runs_up_to_int4"], g["runs_up_to_bf16"]))
+    print("  %3g GB%s   trains up to %-6s fine-tunes up to %-6s runs up to %s (int4), %s (bf16)" % (g["memory_gb"], (" x%d" % g["count"]) if g.get("count", 1) > 1 else "", g["trains_up_to"], g["finetunes_up_to"], g["runs_up_to_int4"], g["runs_up_to_bf16"]))
     print("           " + "  ".join("%s %s%s%s" % (c["params"], sym(c["train"]), sym(c["finetune"]), sym(c["run"])) for c in g["models"]))
     for c in g["cards_on_record"]:
         pu = c["practical_up_to"]
