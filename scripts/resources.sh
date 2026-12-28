@@ -83,6 +83,7 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   ${CYAN}--step-tokens${NC} (524288)  ${CYAN}--micro-tokens${NC} (16384)
                                   DIFFERENT cards together: ${CYAN}--on cluster:offer:a*2,offer:b,benchmark:box${NC} ${CYAN}--link-gbps G${NC}
                                   (the batch split by speed; across GPU vendors the plan says the collectives go over gloo)
+                                  ${CYAN}--link-efficiency F${NC} (0.9; measured by the torch worker's /collective)
                                   ${CYAN}--sync-every H${NC} (1): local SGD, a sync every H steps (the network / H; slower convergence, unpriced)
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
@@ -544,7 +545,7 @@ print("  " + d["basis"])
         fi
         while [ $# -gt 0 ]; do
             case "$1" in
-                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens|--sync-every)
+                --params|--tokens|--tokens-per-param|--stack|--buffer|--headroom|--max-days|--max-usd|--practical-days|--min-tokens-per-s|--finetune-tokens|--kwh-price|--usd-per-eur|--model-name|--count|--link-gbps|--step-tokens|--micro-tokens|--sync-every|--link-efficiency)
                     [ -n "${2:-}" ] || { log_error "$1 needs a value"; exit 2; }
                     params=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d[sys.argv[2].lstrip("-").replace("-","_")]=sys.argv[3]; print(json.dumps(d))' "$params" "$1" "$2"); shift 2 ;;
                 --on|--run-on)
@@ -598,6 +599,9 @@ for g in d["rungs"]:
     for c in g["cards_on_record"]:
         pu = c["practical_up_to"]
         print("           card %-28s %-5s practical: train %-5s fine-tune %-5s run %s%s" % (c["name"], c.get("backend") or "?", pu["train"] or "none", pu["finetune"] or "none", pu["run"] or "none", "" if c["verified"] else "  (a figure unverified)"))
+    ch = g.get("cheapest_added")
+    if ch:
+        print("           cheapest added: %s, $%.0f (the card, plus its host when it needs one)" % (ch["name"], ch["usd"]))
     print()
 print("  " + d["basis"])
 ' ;;
