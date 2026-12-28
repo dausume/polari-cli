@@ -81,6 +81,8 @@ ${BOLD}pol resources${NC} — read what a device has free before and after somet
                                   a CLUSTER of the --on offer or node: ${CYAN}--count N${NC} over ${CYAN}--link-gbps G${NC} (1); data parallel when
                                   one copy holds the model, else sharded (ZeRO-3); the network's share of each step is paid
                                   ${CYAN}--step-tokens${NC} (524288)  ${CYAN}--micro-tokens${NC} (16384)
+                                  DIFFERENT cards together: ${CYAN}--on cluster:offer:a*2,offer:b,benchmark:box${NC} ${CYAN}--link-gbps G${NC}
+                                  (the batch split by speed; across GPU vendors the plan says the collectives go over gloo)
                                   a plan is a TrainingPlan row: make or change one in the UI (no code) or with --save
   ${CYAN}train-plans${NC}                     every saved plan, estimated
   ${CYAN}benchmark${NC}                       MEASURE what this device achieves under PyTorch: asks the torch-engines worker's
@@ -144,7 +146,9 @@ def one(x):
     print("    model     %s params x %s tokens (%g per param) = %g ATU bare, %g ATU with the %gx buffer; %g GB to train" % (j["params"], j["tokens"], j["tokens_per_param"], j["atu_bare"], j["atu_buffered"], j["buffer"], j["memory_to_train_gb"]))
     print("    on        %s %s (%s, %s stack): %s ATU/day, trains up to %s; efficiency %s (%s)" % (sb["kind"], sb["name"], sb.get("backend") or "?", rt["stack"], rt["atu_per_day"] if rt["atu_per_day"] is not None else "?", rt["trains_up_to"], rt["efficiency"], rt["basis"]))
     cl = sb.get("cluster")
-    if cl:
+    if cl and sb.get("members"):
+        print("    cluster   %d members over %g Gb/s (%s), %s: %.0f%% efficient (a step: %gs compute, %gs network)" % (sb["count"], sb["link_gbps"], ", ".join(sb["members"]), cl["strategy"], cl["efficiency"] * 100, cl["compute_s_per_step"], cl["network_s_per_step"]))
+    elif cl:
         print("    cluster   %d copies over %g Gb/s, %s: %.0f%% efficient (a step: %gs compute, %gs network); one copy trains up to %s" % (sb["count"], sb["link_gbps"], cl["strategy"], cl["efficiency"] * 100, cl["compute_s_per_step"], cl["network_s_per_step"], cl["one_copy_trains_up_to"]))
     if t.get("buffered_text"):
         print("    time      %s with the buffer (bare minimum %s)" % (t["buffered_text"], t["bare_text"]))
@@ -546,8 +550,8 @@ print("  " + d["basis"])
 import json,sys
 d=json.loads(sys.argv[1]); v=sys.argv[2]; pre = "run_" if sys.argv[3] == "--run-on" else ""
 if v == "isle": d[pre+"substrate_kind"], d[pre+"substrate"] = "isle", ""
-elif ":" in v and v.split(":",1)[0] in ("offer","node","benchmark"): d[pre+"substrate_kind"], d[pre+"substrate"] = v.split(":",1)
-else: sys.exit("%s takes offer:<name>, node:<name>, benchmark:<node>[:accelerator|:cpu] or isle" % sys.argv[3])
+elif ":" in v and v.split(":",1)[0] in ("offer","node","benchmark","cluster"): d[pre+"substrate_kind"], d[pre+"substrate"] = v.split(":",1)
+else: sys.exit("%s takes offer:<name>, node:<name>, benchmark:<node>[:accelerator|:cpu], cluster:<members> or isle" % sys.argv[3])
 print(json.dumps(d))' "$params" "$2" "$1") || exit 2; shift 2 ;;
                 --save)
                     [ -n "${2:-}" ] || { log_error "--save needs a plan name"; exit 2; }
