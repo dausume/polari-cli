@@ -131,7 +131,10 @@ case "$COMMAND" in
         exec bash "$POL_RF_NODE/jinja-gen/embedded-jinja-detector.sh" "$PROJ" ;;
     image)
         export POL_RF_NODE
-        exec python3 "$SCRIPT_DIR/lib/layer_image.py" "$@" ;;
+        # each build cleans up after itself (the user, 2026-12-28: "we should be cleaning up each time")
+        python3 "$SCRIPT_DIR/lib/layer_image.py" "$@"; rc=$?
+        bash "$SCRIPT_DIR/tidy.sh" --quiet || true
+        exit $rc ;;
     clean)
         rm -rf "$POL_RF_NODE/jinja-build"
         log_success "removed $POL_RF_NODE/jinja-build" ;;

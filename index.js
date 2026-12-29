@@ -53,6 +53,7 @@ function resolveSuiteRoot() {
 // into compose's two main roles.
 const commands = {
   security: { script: 'security.sh', desc: 'Credential + cert setup (self-generating)', aliases: ['sec'] },
+  tidy:     { script: 'tidy.sh',     desc: 'Where the space is (disks, memory) + routine clean-up of old builds (runs after pol build image)', docker: true },
   purge:    { script: 'purge.sh',    desc: 'Remove ALL polari/isle runtime from this dev box (backups first; code/odoo spared)', docker: true },
   start:    { script: 'lifecycle.sh', injectArgs: ['start'],   desc: 'Bring the last configured build up',  docker: true },
   rebuild:  { script: 'lifecycle.sh', injectArgs: ['rebuild'], desc: 'Rebuild the last configured build from scratch', docker: true },
